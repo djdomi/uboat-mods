@@ -18020,6 +18020,7 @@ namespace UboatToolkit.Modules
         public override void Tick()
         {
             var ship = Util.PlayerShip;
+            Util.Safe("Schützen.Warum", GunSpread_Patch.Why);
             deck88 = null;
             foreach (var g in Util.Find<Gun>())
                 if (g != null && !g.IsAntiAircraftWeapon && Util.IsPlayers(g)) { deck88 = g; break; }
@@ -18654,6 +18655,78 @@ namespace UboatToolkit.Modules
                 LogNow(__instance, guns, pick, pickAtt);
             }
             catch (System.Exception ex) { if (Time.unscaledTime > nextLog) { nextLog = Time.unscaledTime + 60f; Util.Log("Schützen verteilen: Fehler " + ex.GetType().Name + " " + ex.Message); } }
+        }
+
+        // 0.4.92 (DoMe 2026-11-28: "die KI schützen chillen obwohl das ziel vor ihnen ist"; the lines above never came
+        // because they are only written when the game HAS given a gun a target). This asks the game's own conditions
+        // (Gun.FindBestTarget) one by one for every own gun and its nearest enemies and names the first one that fails.
+        // Read only, every 30 s, only while an enemy is known.
+        private static readonly AccessTools.FieldRef<Gun, global::UBOAT.Game.Core.Data.Parameter> RangeP = AccessTools.FieldRefAccess<Gun, global::UBOAT.Game.Core.Data.Parameter>("range");
+        private static float nextWhy; private static string lastWhy = "";
+        internal static void Why()
+        {
+            if (Time.unscaledTime < nextWhy) return;
+            nextWhy = Time.unscaledTime + 30f;
+            var ship = Util.PlayerShip; if (ship == null) return;
+            var sb = new System.Text.StringBuilder(); int guns = 0, enemies = 0;
+            foreach (var g in Util.Find<Gun>())
+            {
+                if (g == null || !Util.IsPlayers(g)) continue;
+                guns++;
+                var obs = Obs(g);
+                int sh; Shots.TryGetValue(g, out sh);
+                var auto = Auto(g);
+                sb.Append(sb.Length > 0 ? " | " : "").Append(g.name).Append(Manned(g) ? "" : " (unbesetzt)").Append(g.isActiveAndEnabled ? "" : " (aus)")
+                  .Append(" [").Append(g.TargetingMode == ArtilleryTargetingMode.Custom ? "Feuer einstellen/von Hand" : g.TargetingMode.ToString()).Append("]");
+                if (g.TargetOverride != null) sb.Append(" Ziel von Hand ").Append(g.TargetOverride.name.Replace("(Clone)", "").Trim());
+                sb.Append(" Ziel des Spiels: ").Append(auto != null ? auto.name.Replace("(Clone)", "").Trim() + " " + ((auto.transform.position - g.transform.position).magnitude / 1000f).ToString("0.0") + " km" : "keins")
+                  .Append(", Schüsse ").Append(sh).Append(", geladen ").Append(g.AmmoCount);
+                if (obs == null || obs.SandboxEntity == null) { sb.Append(", kein Beobachter am Geschütz"); continue; }
+                float range = 0f; try { range = (float)RangeP(g); } catch { }
+                sb.Append(", Reichweite ").Append((range / 1000f).ToString("0.0")).Append(" km");
+                bool ships = (g.TargetingMode & ArtilleryTargetingMode.Ships) != 0, air = (g.TargetingMode & ArtilleryTargetingMode.Aircrafts) != 0;
+                var own = obs.SandboxEntity.FalseFlagCountry;
+                var list = obs.GetObservationsDirect();
+                // the three nearest things the boat knows that are not ours
+                var near = new List<DirectObservation>();
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var o = list[i]; var e = o != null ? o.Entity : null;
+                    if (e == null || e is Torpedo || e == ship || e.SandboxEntity == null) continue;
+                    near.Add(o);
+                }
+                near.Sort((a, b) => (a.Entity.transform.position - g.transform.position).sqrMagnitude.CompareTo((b.Entity.transform.position - g.transform.position).sqrMagnitude));
+                int shown = 0;
+                foreach (var o in near)
+                {
+                    var e = o.Entity;
+                    bool enemy = own != null && e.SandboxEntity.PerceivedCountry != null && own.GetRelationWith(e.SandboxEntity.PerceivedCountry) == Country.Relation.Enemy;
+                    if (enemy) enemies++;
+                    if (shown >= 3) continue;
+                    shown++;
+                    float dist = (e.transform.position - g.transform.position).magnitude;
+                    string why;
+                    if (g.TargetingMode == ArtilleryTargetingMode.Custom) why = "Geschütz steht auf Feuer einstellen";
+                    else if (!o.IsInitialized) why = "Beobachtung noch nicht fertig";
+                    else if (e is Aircraft ? !air : !ships) why = "falsche Zielart für den Modus des Geschützes";
+                    else if (!enemy) why = "gilt für das Spiel nicht als Feind (erkannte Flagge: " + (e.SandboxEntity.PerceivedCountry != null ? e.SandboxEntity.PerceivedCountry.CountryCode : "keine") + ")";
+                    else if (e.Health <= 0f) why = "schon zerstört";
+                    else if (!o.IsObservedVia(DirectObservationType.Visual)) why = "nicht mit dem Auge gesehen (nur Horch, Radar oder Meldung)";
+                    else if (!(e.DeckDepth < 4f || (e.DeckDepth < 12f && (!(e is ISubmarine) || !e.SubmergedOrGoingToSubmerge)))) why = "Ziel ist unter Wasser";
+                    else if (!g.KeepShootingBeyondRange && range != 0f && dist >= range) why = "zu weit weg für dieses Geschütz";
+                    else if (!g.HasLOS(g.transform.position, e)) why = "Schussbahn verdeckt (eigenes Boot oder ein Verbündeter dazwischen)";
+                    else if (e.Blueprint == null || e.Blueprint.Type == null || !e.Blueprint.Type.IsValidAutoAttackTarget) why = "Art von Ziel, die das Spiel nie von selbst angreift";
+                    else why = "alles erfüllt, das Spiel darf es nehmen";
+                    sb.Append(shown == 1 ? "; nächste: " : ", ").Append(e.name.Replace("(Clone)", "").Trim()).Append(" ").Append((dist / 1000f).ToString("0.0")).Append(" km = ").Append(why);
+                }
+                if (near.Count == 0) sb.Append("; das Boot kennt gerade kein fremdes Schiff oder Flugzeug");
+            }
+            if (guns == 0 || enemies == 0) return;
+            string line = sb.ToString();
+            if (line == lastWhy) return;
+            lastWhy = line;
+            Shots.Clear();
+            Util.Log("Schützen warum (nur lesen, Bedingungen des Spiels): " + line);
         }
 
         private static void LogNow(Gun self, Gun[] guns, Entity pick, bool attacker)
@@ -34072,6 +34145,7 @@ namespace UboatToolkit.Modules
         private readonly Dictionary<ParticleSystem, ParticleSystemCullingMode> cull = new Dictionary<ParticleSystem, ParticleSystemCullingMode>();
         private readonly HashSet<ParticleSystemRenderer> inst = new HashSet<ParticleSystemRenderer>();
         private readonly HashSet<Behaviour> sprayOff = new HashSet<Behaviour>();
+        private readonly Dictionary<UBOAT.Game.Scene.Entities.Ship, Behaviour[]> sprayOf = new Dictionary<UBOAT.Game.Scene.Entities.Ship, Behaviour[]>();
         private MapCameraController mapCam; private UserSettings user;
         private static readonly System.Reflection.FieldInfo ShadowField = AccessTools.Field(typeof(MapCameraController), "shadowDistance");
         private static readonly System.Type BowType = AccessTools.TypeByName("PlayWay.Water.ShipBowWavesEmitter");
@@ -34323,10 +34397,27 @@ namespace UboatToolkit.Modules
             var cam = MainCamera.Instance; if (cam == null) return;
             Vector3 c = cam.transform.position; bool map = PureMap();
             var own = Util.PlayerShip != null ? Util.PlayerShip.transform : null;
+            // 0.4.92 (log 2026-11-28: "Gischt 69,8 ms"): no more search through the whole scene. The parts are looked up
+            // once per ship (at most 5 new ships per pass) and remembered.
             var list = new List<Behaviour>();
-            foreach (var s in Object.FindObjectsOfType<ShipEffectsController>()) list.Add(s);
-            if (BowType != null) foreach (var o in Object.FindObjectsOfType(BowType)) { var b = o as Behaviour; if (b != null) list.Add(b); }
-            foreach (var b in sprayOff) if (b != null && !b.enabled) list.Add(b);
+            var all = UBOAT.Game.Scene.Entities.Entity.List; int fresh = 0;
+            for (int i = 0; i < all.Count; i++)
+            {
+                var e = all[i] as UBOAT.Game.Scene.Entities.Ship;
+                if (e == null || e == Util.PlayerShip) continue;
+                Behaviour[] parts;
+                if (!sprayOf.TryGetValue(e, out parts))
+                {
+                    if (fresh >= 5) continue;
+                    fresh++;
+                    var found = new List<Behaviour>();
+                    foreach (var s in e.GetComponentsInChildren<ShipEffectsController>(true)) found.Add(s);
+                    if (BowType != null) foreach (var o in e.GetComponentsInChildren(BowType, true)) { var b = o as Behaviour; if (b != null) found.Add(b); }
+                    parts = found.ToArray(); sprayOf[e] = parts;
+                }
+                list.AddRange(parts);
+            }
+            if (sprayOf.Count > all.Count + 50) { var dead = new List<UBOAT.Game.Scene.Entities.Ship>(); foreach (var k in sprayOf.Keys) if (k == null) dead.Add(k); foreach (var k in dead) sprayOf.Remove(k); }
             foreach (var b in list)
             {
                 if (b == null || (own != null && b.transform.IsChildOf(own))) continue;
