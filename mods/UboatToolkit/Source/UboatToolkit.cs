@@ -18763,7 +18763,9 @@ namespace UboatToolkit.Modules
                 bool ships = (g.TargetingMode & ArtilleryTargetingMode.Ships) != 0, air = (g.TargetingMode & ArtilleryTargetingMode.Aircrafts) != 0;
                 var own = obs.SandboxEntity.FalseFlagCountry;
                 var list = obs.GetObservationsDirect();
-                // the three nearest things the boat knows that are not ours
+                // the three nearest things the boat knows that are not ours. 0.4.96 (log 2026-11-28 08:43: only wrecks were
+                // shown, the real enemies never): enemies come first, then the rest; wrecks and other kinds the game never
+                // attacks come last.
                 var near = new List<DirectObservation>();
                 for (int i = 0; i < list.Count; i++)
                 {
@@ -18771,7 +18773,18 @@ namespace UboatToolkit.Modules
                     if (e == null || e is Torpedo || e == ship || e.SandboxEntity == null) continue;
                     near.Add(o);
                 }
-                near.Sort((a, b) => (a.Entity.transform.position - g.transform.position).sqrMagnitude.CompareTo((b.Entity.transform.position - g.transform.position).sqrMagnitude));
+                System.Func<DirectObservation, int> rank = o =>
+                {
+                    var e = o.Entity;
+                    if (e.Blueprint == null || e.Blueprint.Type == null || !e.Blueprint.Type.IsValidAutoAttackTarget) return 2;
+                    bool en = own != null && e.SandboxEntity.PerceivedCountry != null && own.GetRelationWith(e.SandboxEntity.PerceivedCountry) == Country.Relation.Enemy;
+                    return en ? 0 : 1;
+                };
+                near.Sort((a, b) =>
+                {
+                    int r = rank(a).CompareTo(rank(b));
+                    return r != 0 ? r : (a.Entity.transform.position - g.transform.position).sqrMagnitude.CompareTo((b.Entity.transform.position - g.transform.position).sqrMagnitude);
+                });
                 int shown = 0;
                 foreach (var o in near)
                 {
