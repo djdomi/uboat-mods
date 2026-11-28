@@ -1721,6 +1721,66 @@ namespace UboatToolkit
     {
         public const int Player = 3, Safety = 2, Auto = 1;
 
+        // 0.4.93 owner step 3 (DoMe 2026-11-19: "werte sollten ein global owner haben"): silent running, alarm and the
+        // outer hatch. Every Toolkit part asks here; nothing else writes these game values.
+        //
+        // Silent running: whoever switched it on owns it. A part may only switch OFF what it switched on itself. If you
+        // switched it on (game button), no automatic switches it off. Read it only through Owners.Silent.
+        private static string silentOwner; private static bool silentSeen;
+        private static UBOAT.Game.Scene.Tasks.ISilentRunningController SilentSrc()
+        {
+            try { return DWS.Common.InjectionFramework.InjectionFramework.Instance.GetInstance<UBOAT.Game.Scene.Tasks.ISilentRunningController>(); } catch { return null; }
+        }
+        public static bool Silent
+        {
+            get
+            {
+                var src = SilentSrc(); bool on = src != null && src.IsSilentRunningEnabled;
+                if (on && !silentSeen && silentOwner == null) { silentOwner = "du (Spiel-Knopf)"; Util.Log("Schleichfahrt: von dir eingeschaltet, keine Automatik schaltet sie aus"); }
+                if (!on && silentSeen) { if (silentOwner != null) Util.Log("Schleichfahrt: aus (war von " + silentOwner + ")"); silentOwner = null; }
+                silentSeen = on;
+                return on;
+            }
+        }
+        public static bool SilentOwnedBy(string who) => silentOwner == who;
+        public static bool SetSilent(bool on, string who)
+        {
+            var src = SilentSrc(); if (src == null) return false;
+            bool now = Silent;
+            if (on == now) return false;
+            if (!on && silentOwner != null && silentOwner != who)
+            {
+                Util.Log("Schleichfahrt: " + who + " wollte ausschalten, aber eingeschaltet hat " + silentOwner + ". Bleibt an.");
+                return false;
+            }
+            src.SetSilentRunningEnabled(on, true);
+            silentOwner = on ? who : null; silentSeen = on;
+            Util.Log("Schleichfahrt " + (on ? "AN" : "AUS") + " durch " + who);
+            return true;
+        }
+
+        // Alarm: the game keeps one alarm state. Parts only ask; a running alarm is not started again, and who started it
+        // stands in the log.
+        public static void Alarm(PlayerShip ship, string dialogue, string who)
+        {
+            if (ship == null) return;
+            if (ship.Alarmed) { Util.Log("Alarm: " + who + " wollte Alarm, läuft schon"); return; }
+            ship.StartAlarm(dialogue, true);
+            Util.Log("Alarm (" + dialogue + ") durch " + who);
+        }
+
+        // Outer hatch: only locked here, with the reason in the log once per change.
+        private static string hatchBy;
+        public static bool LockHatch(Ship ship, string who)
+        {
+            var h = ship != null ? ship.GetEquipment<UBOAT.Game.Scene.Items.Hatch>("Exterior") : null;
+            if (h == null) return false;
+            if (h.Locked) return false;
+            h.Locked = true;
+            if (hatchBy != who) { hatchBy = who; Util.Log("Turmluke verriegelt durch " + who); }
+            return true;
+        }
+
         // Second value: propeller power of OUR boat. Two parts wanted to write it (speed cheat and Warthog speed factor) and
         // overwrote each other every second. Now both only state their factor here; Navigation writes game value x both.
         public static float AddonSpeed = 1f;   // speed factor stated by an add-on file (1 = none)
@@ -5106,8 +5166,7 @@ namespace UboatToolkit.Modules
         {
             try
             {
-                var src = DWS.Common.InjectionFramework.InjectionFramework.Instance.GetInstance<UBOAT.Game.Scene.Tasks.ISilentRunningController>();
-                if (src == null || !src.IsSilentRunningEnabled) return false;
+                if (!UboatToolkit.Owners.Silent) return false;
                 if (Time.unscaledTime > silentLog) { silentLog = Time.unscaledTime + 120f; Util.Log("Lüftung: Schleichfahrt ist an, die Automatik schaltet die Lüftung nicht ein"); }
                 return true;
             }
@@ -5361,7 +5420,7 @@ namespace UboatToolkit.Modules
                 if (plane.Country.GetRelationWith(ship.Country) != Country.Relation.Enemy) return;
                 if (ship.Docked || ship.SubmergedOrGoingToSubmerge || wasAlarmed || !armed) return;
                 armed = false;
-                ship.StartAlarm("Crash Diving");
+                Owners.Alarm(ship, "Crash Diving", "Alarmtauchen bei Flugzeug");
                 ship.FollowDiveSchedule = false;
                 Owners.Preset(ship, "Alarmtauchen bei Flugzeug", Owners.Safety, DepthPreset.MaxSafeDepth, false);
                 ship.OrderEngineGear(5, false);
@@ -6151,8 +6210,7 @@ namespace UboatToolkit.Modules
                 silentByUs = false;
                 Util.Safe("Depth.SilentOff", () =>
                 {
-                    var src = InjectionFramework.Instance.GetInstance<UBOAT.Game.Scene.Tasks.ISilentRunningController>();
-                    if (src != null && src.IsSilentRunningEnabled) { src.SetSilentRunningEnabled(false, true); Util.Log("Aufsetzen aus: Schleichfahrt wieder aus"); }
+                    UboatToolkit.Owners.SetSilent(false, "Aufsetzen");
                 });
             }
             if (Time.unscaledTime > nextDepthsLine && (pilotOn || ship.TargetDepth > 0.5f || ship.DeckDepthUnclamped > 0.5f))
@@ -6172,8 +6230,7 @@ namespace UboatToolkit.Modules
                 if (Mathf.Abs(ship.TargetDepth - t) > 0.5f) SetTarget(ship, t, true);
                 if (Settings.B("AutoDepthBottomSilent")) Util.Safe("Depth.Silent", () =>
                 {
-                    var src = InjectionFramework.Instance.GetInstance<UBOAT.Game.Scene.Tasks.ISilentRunningController>();
-                    if (src != null && !src.IsSilentRunningEnabled && ship.BottomDepth > lastBed - 5f) { src.SetSilentRunningEnabled(true, true); silentByUs = true; Util.Log("Aufsetzen: Schleichfahrt an"); }
+                    if (ship.BottomDepth > lastBed - 5f && UboatToolkit.Owners.SetSilent(true, "Aufsetzen")) silentByUs = true;
                 });
                 pilotText = "Aufsetzen auf " + lastBed.ToString("F0") + " m";
                 return;
@@ -8187,7 +8244,7 @@ namespace UboatToolkit.Modules
                 switch (act)
                 {
                     case Act.Dive:
-                        ship.StartAlarm("Crash Diving", true);
+                        UboatToolkit.Owners.Alarm(ship as PlayerShip, "Crash Diving", "Beschuss-Fenster: Alarmtauchen");
                         ship.FollowDiveSchedule = false;
                         Owners.Preset(ship, "Unter Beschuss: Alarmtauchen", Owners.Safety, DepthPreset.MaxSafeDepth, false);
                         ship.OrderEngineGear(5, false);
@@ -8202,14 +8259,14 @@ namespace UboatToolkit.Modules
                             float want = Mathf.Atan2(away.z, away.x) * Mathf.Rad2Deg;
                             CourseCfg.SetTargetCourse.Invoke(ship, new object[] { Mathf.DeltaAngle(want, baseAng) });
                         }
-                        ship.StartAlarm("Alarm", true);
+                        UboatToolkit.Owners.Alarm(ship as PlayerShip, "Alarm", "Beschuss-Fenster: Ausweichen");
                         ship.OrderEngineGear(5, false);
                         break;
                     case Act.Torpedo:
                         TorpedoAt(ship, a != null ? a.Attacker : null);
                         return;
                     case Act.FireBack:
-                        ship.StartAlarm("Alarm", true);
+                        UboatToolkit.Owners.Alarm(ship as PlayerShip, "Alarm", "Beschuss-Fenster: Zurückschießen");
                         ManGunsUntil = Time.unscaledTime + 120f;
                         if (a?.Attacker != null)
                             foreach (var g in Util.Find<Gun>()) if (g != null && Util.IsPlayers(g)) Util.Safe("Beschuss.Ziel", () => g.TargetOverride = a.Attacker);
@@ -15849,10 +15906,8 @@ namespace UboatToolkit.Modules
             if (ship == null || ship.Interior == null) return;
             if (Settings.B("HatchSafety") && ship.DeckDepth > 1.5f && !Util.WarthogModOwns(ship))
             {
-                var h = ship.GetEquipment<UBOAT.Game.Scene.Items.Hatch>("Exterior");
-                if (h != null && !h.Locked)
+                if (UboatToolkit.Owners.LockHatch(ship, "Luken-Sicherung (Deck tiefer als 1,5 m)"))
                 {
-                    h.Locked = true;
                     if (Time.unscaledTime >= nextHatchNote)
                     {
                         nextHatchNote = Time.unscaledTime + 30f;
@@ -17564,8 +17619,7 @@ namespace UboatToolkit.Modules
             var sb = new System.Text.StringBuilder("Lade-Entscheidung: ");
             try
             {
-                var src = DWS.Common.InjectionFramework.InjectionFramework.Instance.GetInstance<UBOAT.Game.Scene.Tasks.ISilentRunningController>();
-                sb.Append("Schleichfahrt=").Append(src != null ? (src.IsSilentRunningEnabled ? "AN (Spiel lädt dann nie)" : "aus") : "?").Append("; ");
+                sb.Append("Schleichfahrt=").Append(UboatToolkit.Owners.Silent ? "AN (Spiel lädt dann nie)" : "aus").Append("; ");
             }
             catch { sb.Append("Schleichfahrt=?; "); }
             var groups = Util.Find<TorpedoLauncherGroup>();
@@ -25752,11 +25806,8 @@ namespace UboatToolkit.Modules
         public static void TickSilent(PlayerShip ship)
         {
             if (ship == null) return;
-            ISilentRunningController src;
-            try { src = InjectionFramework.Instance.GetInstance<ISilentRunningController>(); } catch { return; }
-            if (src == null) return;
             bool autoOn = LightCfg.On && Settings.B("LightAutoSilent");
-            bool isOn = src.IsSilentRunningEnabled;
+            bool isOn = UboatToolkit.Owners.Silent;
             float swap = Settings.F("LightSwapDepth");
             bool deep = ship.DeckDepth > swap && ship.TargetDepth > swap;
             bool shallow = ship.DeckDepth < swap && ship.TargetDepth < swap;
@@ -25764,12 +25815,11 @@ namespace UboatToolkit.Modules
             if (shallow) suppressed = false;
             if (!autoOn) { weEnabled = false; return; }
             int step = 0;
-            if (shallow && weEnabled && isOn) { weEnabled = false; step = -1; }
+            if (shallow && weEnabled && isOn && UboatToolkit.Owners.SilentOwnedBy("Licht-Automatik")) { weEnabled = false; step = -1; }
             else if (deep && !isOn && !suppressed && ship.DepthPreset != DepthPreset.HydrophoneCheck && (!Settings.B("LightSilentAlarmOnly") || ship.Alarmed))
             { weEnabled = true; step = 1; }
             if (step == 0) return;
-            src.SetSilentRunningEnabled(step > 0, true);
-            Util.Log("Licht: Schleichfahrt automatisch " + (step > 0 ? "AN" : "AUS") + " bei " + ship.DeckDepth.ToString("F0") + " m");
+            if (UboatToolkit.Owners.SetSilent(step > 0, "Licht-Automatik")) Util.Log("Licht: Schleichfahrt automatisch " + (step > 0 ? "AN" : "AUS") + " bei " + ship.DeckDepth.ToString("F0") + " m");
         }
 
         // The position that shows Notlicht (Blau first, then Rot); Blau if none does.
@@ -31667,9 +31717,8 @@ namespace UboatToolkit.Modules
         {
             if (!Settings.B("CheatDeckCrewStays")) return true;
             var ship = Util.PlayerShip;
-            var hatch = ship != null ? ship.GetEquipment<Hatch>("Exterior") : null;
-            if (hatch == null) return true;
-            hatch.Locked = true;
+            if (ship == null || ship.GetEquipment<Hatch>("Exterior") == null) return true;
+            UboatToolkit.Owners.LockHatch(ship, "Cheat: Deck-Besatzung bleibt");
             __result = true;
             return false;
         }
