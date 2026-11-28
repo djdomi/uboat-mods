@@ -581,11 +581,29 @@ namespace UboatToolkit
         // While "Kurs- und Tiefen-Tasten" is on, that part owns its keys (F, R, P, C, arrows with Ctrl/Shift). Any other
         // Toolkit hotkey on the same key does nothing then (audit: turns and depth were done twice, turn-about cancelled itself).
         private static readonly string[] CourseOwned = { "KeyCourseDeeper", "KeyCourseShallower", "KeyCoursePeriscope", "KeyCourseMaxDepth", "KeyCoursePort", "KeyCourseStarboard", "KeyCourseAbout", "KeyCourseAmidships" };
+        // 0.4.98 (AG-CODE-011 audit finding: Owns compared only the base key, so e.g. Ctrl+Shift+R for another option was
+        // dead while the course keys were on, although the course part never reacts to that combination). The course part
+        // (CourseKeys_Patch) reacts to: arrows with any modifiers; deeper/shallower only with "fine" or "coarse" held;
+        // periscope depth and max depth only with "fine" held. Only those combinations belong to it.
+        private static bool CourseUses(string ck, Parsed k)
+        {
+            System.Func<KeyCode, bool> held = m =>
+                (m == KeyCode.LeftControl || m == KeyCode.RightControl) ? k.C :
+                (m == KeyCode.LeftShift || m == KeyCode.RightShift) ? k.S :
+                (m == KeyCode.LeftAlt || m == KeyCode.RightAlt) && k.A;
+            bool fine = held(UboatToolkit.Modules.CourseCfg.Fine), coarse = held(UboatToolkit.Modules.CourseCfg.Coarse);
+            switch (ck)
+            {
+                case "KeyCourseDeeper": case "KeyCourseShallower": return fine || coarse;
+                case "KeyCoursePeriscope": case "KeyCourseMaxDepth": return fine;
+                default: return true;   // course arrows: every combination
+            }
+        }
         private static bool Owns(Opt o, Parsed k)
         {
             if (Settings.B("CourseKeys") && !o.Key.StartsWith("KeyCourse", StringComparison.Ordinal))
                 foreach (var ck in CourseOwned)
-                    if (Code(ck, KeyCode.None) == k.Code && k.Code != KeyCode.None)
+                    if (Code(ck, KeyCode.None) == k.Code && k.Code != KeyCode.None && CourseUses(ck, k))
                     {
                         if (dupLogged.Add(o.Key + "|course")) Util.Log("Tasten: " + o.Text + " („" + o.Label + "“) ruht, solange „Kurs- und Tiefen-Tasten“ an ist. Diese Taste gehört dort zu „" + (Settings.Get(ck)?.Label ?? ck) + "“.");
                         return false;
