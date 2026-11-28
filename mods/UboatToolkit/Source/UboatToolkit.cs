@@ -18681,7 +18681,10 @@ namespace UboatToolkit.Modules
                     if (e == null || e is Torpedo || (e is Aircraft) != air || e.Health <= 0f) continue;
                     if (e != __result)
                     {
-                        if (GameRefuses(o, own) != null) continue;
+                        if (e.SandboxEntity == null || own.GetRelationWith(e.SandboxEntity.PerceivedCountry) != Country.Relation.Enemy) continue;
+                        if (!o.IsObservedVia(DirectObservationType.Visual)) continue;
+                        if (!(e.DeckDepth < 4f || (e.DeckDepth < 12f && (!(e is ISubmarine) || !e.SubmergedOrGoingToSubmerge)))) continue;
+                        if (e.Blueprint == null || e.Blueprint.Type == null || !e.Blueprint.Type.IsValidAutoAttackTarget) continue;
                         if (air && Vector3.Distance(pos, e.transform.position) > maxAir) continue;
                     }
                     cand.Add(e);
@@ -18729,32 +18732,6 @@ namespace UboatToolkit.Modules
         // Read only, every 30 s, only while an enemy is known.
         private static readonly AccessTools.FieldRef<Gun, global::UBOAT.Game.Core.Data.Parameter> RangeP = AccessTools.FieldRefAccess<Gun, global::UBOAT.Game.Core.Data.Parameter>("range");
         private static float nextWhy; private static string lastWhy = "";
-        // The ONE check "is this a kind of target the game ever attacks by itself" (game: Blueprint.Type.IsValidAutoAttackTarget;
-        // wrecks are not). Used by the target choice and by the diagnosis line.
-        internal static bool AttackableKind(Entity e) => e != null && e.Blueprint != null && e.Blueprint.Type != null && e.Blueprint.Type.IsValidAutoAttackTarget;
-
-        // The ONE copy of the game's own target conditions (Gun.FindBestTarget) used by the Toolkit: null = the game may
-        // take this target, else the reason in plain words. Used by the target choice and by "Schützen warum".
-        // enemy for the game = the country it believes it sees (PerceivedCountry) is at war with our flag
-        internal static bool IsEnemy(Entity e, Country own)
-        {
-            var c = e != null && e.SandboxEntity != null ? e.SandboxEntity.PerceivedCountry : null;
-            return own != null && c != null && own.GetRelationWith(c) == Country.Relation.Enemy;
-        }
-
-        internal static string GameRefuses(DirectObservation o, Country own)
-        {
-            var e = o != null ? o.Entity : null;
-            if (e == null || e.Health <= 0f) return "schon zerstört";
-            if (!AttackableKind(e)) return "Art von Ziel, die das Spiel nie von selbst angreift";
-            var c = e.SandboxEntity != null ? e.SandboxEntity.PerceivedCountry : null;
-            if (!IsEnemy(e, own))
-                return "gilt für das Spiel nicht als Feind (erkannte Flagge: " + (c != null ? c.CountryCode : "keine") + ")";
-            if (!o.IsObservedVia(DirectObservationType.Visual)) return "nicht mit dem Auge gesehen (nur Horch, Radar oder Meldung)";
-            if (!(e.DeckDepth < 4f || (e.DeckDepth < 12f && (!(e is ISubmarine) || !e.SubmergedOrGoingToSubmerge)))) return "Ziel ist unter Wasser";
-            return null;
-        }
-
         internal static void Why()
         {
             if (Time.unscaledTime < nextWhy) return;
@@ -18787,15 +18764,13 @@ namespace UboatToolkit.Modules
                 {
                     var o = list[i]; var e = o != null ? o.Entity : null;
                     if (e == null || e is Torpedo || e == ship || e.SandboxEntity == null) continue;
-                    // DoMe 2026-11-28 08:46 ("tot ist tot"): wrecks, sunk ships and other kinds the game never attacks
-                    // are not shown at all
-                    if (e.Health <= 0f || !AttackableKind(e)) continue;
                     near.Add(o);
                 }
                 System.Func<DirectObservation, int> rank = o =>
                 {
                     var e = o.Entity;
-                    bool en = IsEnemy(e, own);
+                    if (e.Blueprint == null || e.Blueprint.Type == null || !e.Blueprint.Type.IsValidAutoAttackTarget) return 2;
+                    bool en = own != null && e.SandboxEntity.PerceivedCountry != null && own.GetRelationWith(e.SandboxEntity.PerceivedCountry) == Country.Relation.Enemy;
                     return en ? 0 : 1;
                 };
                 near.Sort((a, b) =>
@@ -18807,7 +18782,7 @@ namespace UboatToolkit.Modules
                 foreach (var o in near)
                 {
                     var e = o.Entity;
-                    bool enemy = IsEnemy(e, own);
+                    bool enemy = own != null && e.SandboxEntity.PerceivedCountry != null && own.GetRelationWith(e.SandboxEntity.PerceivedCountry) == Country.Relation.Enemy;
                     if (enemy) enemies++;
                     if (shown >= 3) continue;
                     shown++;
@@ -18816,13 +18791,17 @@ namespace UboatToolkit.Modules
                     if (g.TargetingMode == ArtilleryTargetingMode.Custom) why = "Geschütz steht auf Feuer einstellen";
                     else if (!o.IsInitialized) why = "Beobachtung noch nicht fertig";
                     else if (e is Aircraft ? !air : !ships) why = "falsche Zielart für den Modus des Geschützes";
-                    else if ((why = GameRefuses(o, own)) != null) { }
+                    else if (!enemy) why = "gilt für das Spiel nicht als Feind (erkannte Flagge: " + (e.SandboxEntity.PerceivedCountry != null ? e.SandboxEntity.PerceivedCountry.CountryCode : "keine") + ")";
+                    else if (e.Health <= 0f) why = "schon zerstört";
+                    else if (!o.IsObservedVia(DirectObservationType.Visual)) why = "nicht mit dem Auge gesehen (nur Horch, Radar oder Meldung)";
+                    else if (!(e.DeckDepth < 4f || (e.DeckDepth < 12f && (!(e is ISubmarine) || !e.SubmergedOrGoingToSubmerge)))) why = "Ziel ist unter Wasser";
                     else if (!g.KeepShootingBeyondRange && range != 0f && dist >= range) why = "zu weit weg für dieses Geschütz";
                     else if (!g.HasLOS(g.transform.position, e)) why = "Schussbahn verdeckt (eigenes Boot oder ein Verbündeter dazwischen)";
+                    else if (e.Blueprint == null || e.Blueprint.Type == null || !e.Blueprint.Type.IsValidAutoAttackTarget) why = "Art von Ziel, die das Spiel nie von selbst angreift";
                     else why = "alles erfüllt, das Spiel darf es nehmen";
                     sb.Append(shown == 1 ? "; nächste: " : ", ").Append(e.name.Replace("(Clone)", "").Trim()).Append(" ").Append((dist / 1000f).ToString("0.0")).Append(" km = ").Append(why);
                 }
-                if (near.Count == 0) sb.Append("; das Boot kennt gerade kein angreifbares fremdes Schiff oder Flugzeug");
+                if (near.Count == 0) sb.Append("; das Boot kennt gerade kein fremdes Schiff oder Flugzeug");
             }
             if (guns == 0 || enemies == 0) return;
             string line = sb.ToString();
