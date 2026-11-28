@@ -4611,6 +4611,62 @@ namespace UboatToolkit
 
         private static float shipFoundAt;
 
+        // 0.4.94 owner step 4 (boat and devices) and 5/6 (crew, torpedo stock): ONE place finds these; every part reads here.
+        // Before, 13 parts searched the scene for the crew on their own, 3 for the rooms, and 4 counted torpedoes with
+        // different rules (mines in or out, tubes in or out).
+        private static UBOAT.Game.Scene.Characters.PlayerCrew crewObj; private static float nextCrewSearch;
+        public static UBOAT.Game.Scene.Characters.PlayerCrew Crew
+        {
+            get
+            {
+                if (crewObj == null && Time.unscaledTime >= nextCrewSearch)
+                {
+                    nextCrewSearch = Time.unscaledTime + 1f;
+                    crewObj = UnityEngine.Object.FindObjectOfType<UBOAT.Game.Scene.Characters.PlayerCrew>();
+                }
+                return crewObj;
+            }
+        }
+
+        // rooms of our boat (only the ones the game has switched on, like the scene search before)
+        public static UBOAT.Game.Scene.Items.Compartment[] Compartments()
+        {
+            var all = Find<UBOAT.Game.Scene.Items.Compartment>();
+            int n = 0; for (int i = 0; i < all.Length; i++) if (all[i] != null && all[i].gameObject.activeInHierarchy) n++;
+            if (n == all.Length) return all;
+            var res = new UBOAT.Game.Scene.Items.Compartment[n]; n = 0;
+            for (int i = 0; i < all.Length; i++) if (all[i] != null && all[i].gameObject.activeInHierarchy) res[n++] = all[i];
+            return res;
+        }
+
+        // boat storages: no crew backpacks, no tube groups
+        public static List<UBOAT.Game.Scene.Items.Storage> BoatStorages()
+        {
+            var res = new List<UBOAT.Game.Scene.Items.Storage>();
+            foreach (var st in Find<UBOAT.Game.Scene.Items.Storage>())
+                if (st != null && !(st is UBOAT.Game.Scene.Items.TorpedoLauncherGroup) && st.GetComponentInParent<UBOAT.Game.Scene.Characters.PlayableCharacter>() == null) res.Add(st);
+            return res;
+        }
+
+        // torpedoes on board: in the tubes and in the storages; mines are counted apart
+        public static int TorpedoStock(out int inTubes, out int stored, out int mines)
+        {
+            inTubes = 0; stored = 0; mines = 0;
+            foreach (var l in Find<UBOAT.Game.Scene.Items.TorpedoLauncher>())
+            {
+                if (l == null || l.Torpedo == null || !IsPlayers(l)) continue;
+                if (l.Torpedo is UBOAT.Game.Scene.Items.StoredMinePacket) mines++; else inTubes++;
+            }
+            foreach (var st in BoatStorages())
+                for (int i = 0; i < Slots(st); i++)
+                {
+                    var t = st.GetItemAt(i) as UBOAT.Game.Scene.Items.StoredTorpedo;
+                    if (t == null) continue;
+                    if (t is UBOAT.Game.Scene.Items.StoredMinePacket) mines++; else stored++;
+                }
+            return inTubes + stored;
+        }
+
         // Number of slots of a storage, or 0 while the storage is not set up yet (would crash otherwise).
         public static int Slots(UBOAT.Game.Scene.Items.Storage s)
         {
@@ -7593,7 +7649,7 @@ namespace UboatToolkit.Modules
 
         public override void Tick()
         {
-            if (crew == null) crew = Object.FindObjectOfType<PlayerCrew>();
+            if (crew == null) crew = Util.Crew;
             if (crew == null || !Util.ShipReady) return;
             if (Time.time >= nextDc) { nextDc = Time.time + 2f; Util.Safe("DamageControl", DamageControl); }
             if (Time.time >= nextWs) { nextWs = Time.time + 10f; Util.Safe("Workshop", FeedWorkshop); }
@@ -8614,7 +8670,7 @@ namespace UboatToolkit.Modules
 
         public override void Tick()
         {
-            if (crew == null) crew = Object.FindObjectOfType<PlayerCrew>();
+            if (crew == null) crew = Util.Crew;
             if (crew != null && crew.Characters != null)
             {
                 bool through = Settings.B("NoCrewCollisions");
@@ -12235,7 +12291,7 @@ namespace UboatToolkit.Modules.CrewAi
                 float now = Time.unscaledTime;
                 if (_compartments == null || now - _cacheStamp > CacheSeconds)
                 {
-                    _compartments = UnityEngine.Object.FindObjectsOfType<Compartment>();
+                    _compartments = Util.Compartments();
                     _cacheStamp = now;
                 }
             }
@@ -13195,7 +13251,7 @@ namespace UboatToolkit.Modules.CrewAi
                     if (!l.Contains(b)) l.Add(b);
                 };
 
-                var comps = UnityEngine.Object.FindObjectsOfType<Compartment>();
+                var comps = Util.Compartments();
                 if (comps != null)
                 {
                     for (int i = 0; i < comps.Length; i++)
@@ -13580,7 +13636,7 @@ namespace UboatToolkit.Modules.CrewAi
             _lastLookup = now;
             try
             {
-                if (_crew == null) _crew = UnityEngine.Object.FindObjectOfType<PlayerCrew>();
+                if (_crew == null) _crew = Util.Crew;
                 if (_ship == null) _ship = UnityEngine.Object.FindObjectOfType<PlayerShip>();
             }
             catch { }
@@ -14211,7 +14267,7 @@ namespace UboatToolkit.Modules.CrewAi
             if (_controlSearched) return _controlRoom;
             try
             {
-                var all = UnityEngine.Object.FindObjectsOfType<Compartment>();
+                var all = Util.Compartments();
                 if (all != null)
                 {
                     for (int i = 0; i < all.Length; i++)
@@ -15298,7 +15354,7 @@ namespace UboatToolkit.Modules
         {
             if (!Settings.B("AutoFirstAid") || Time.time < nextCheck) return;
             nextCheck = Time.time + 2f;
-            if (crew == null) crew = Object.FindObjectOfType<PlayerCrew>();
+            if (crew == null) crew = Util.Crew;
             if (crew == null) return;
 
             var chars = crew.Characters;
@@ -15936,7 +15992,7 @@ namespace UboatToolkit.Modules
 
         public override void Tick()
         {
-            if (crew == null) crew = Object.FindObjectOfType<PlayerCrew>();
+            if (crew == null) crew = Util.Crew;
             if (crew == null) return;
             var ship = Util.PlayerShip;
             // 0.4.12: with the game's option "expanded schedules" the rudder is dead while nobody stands at the helm
@@ -17599,10 +17655,8 @@ namespace UboatToolkit.Modules
             if (empty > loaded && Time.unscaledTime > nextTubeLog)
             {
                 nextTubeLog = Time.unscaledTime + 60f;
-                int stock = 0;
+                int stock, sTubes, sMines; Util.TorpedoStock(out sTubes, out stock, out sMines);
                 if (storages == null) storages = Util.Find<Storage>().Where(x => x != null && !(x is TorpedoLauncherGroup) && x.GetComponentInParent<UBOAT.Game.Scene.Characters.PlayableCharacter>() == null).ToArray();
-                foreach (var st in storages)
-                    for (int i = 0; i < Util.Slots(st); i++) if (st.GetItemAt(i) is StoredTorpedo t && !(t is StoredMinePacket)) stock++;
                 Util.Log("Rohre: " + empty + " leer, " + busy + " lädt die Crew gerade (nicht angefasst), Zustände [" + states + "], Torpedos im Lager: " + stock + " (Lager gefunden: " + storages.Length + ")");
                 Util.Safe("tube diag", CrewLoadDiag);
             }
@@ -17623,7 +17677,7 @@ namespace UboatToolkit.Modules
             }
             catch { sb.Append("Schleichfahrt=?; "); }
             var groups = Util.Find<TorpedoLauncherGroup>();
-            var crew = Object.FindObjectOfType<UBOAT.Game.Scene.Characters.PlayerCrew>();
+            var crew = Util.Crew;
             if (crew == null || crew.Officers == null) { Util.Log(sb.Append("keine Crew").ToString()); return; }
             foreach (var o in crew.Officers)
             {
@@ -17679,7 +17733,7 @@ namespace UboatToolkit.Modules
                 if (rack != null) for (int i = 0; i < Util.Slots(rack); i++) if (rack.GetItemAt(i) is StoredTorpedo t && !(t is StoredMinePacket)) n++;
                 sb.Append(" Gestell=").Append(rack != null ? n.ToString() : "keins").Append("] ");
             }
-            var crew = Object.FindObjectOfType<UBOAT.Game.Scene.Characters.PlayerCrew>();
+            var crew = Util.Crew;
             if (crew != null && crew.Officers != null)
                 foreach (var o in crew.Officers)
                 {
@@ -31646,7 +31700,7 @@ namespace UboatToolkit.Modules
 
         public override void Tick()
         {
-            if (crew == null) crew = Object.FindObjectOfType<PlayerCrew>();
+            if (crew == null) crew = Util.Crew;
             if (crew == null) return;
             float f = Mathf.Max(1f, Settings.F("CheatCrewWalkSpeed"));
             foreach (var c in crew.Characters)
@@ -31772,7 +31826,7 @@ namespace UboatToolkit.Modules
             o.Value = 0;
             Util.Safe("HealAll", () =>
             {
-                var crew = UnityEngine.Object.FindObjectOfType<PlayerCrew>();
+                var crew = Util.Crew;
                 if (crew == null) return;
                 int n = 0;
                 foreach (var c in crew.Characters)
@@ -31829,17 +31883,7 @@ namespace UboatToolkit.Modules
         private static readonly System.Collections.Generic.List<Entity> pending = new System.Collections.Generic.List<Entity>();
         private static int spawned, stockBefore;
         // torpedoes in the boat's tubes and storages (crew backpacks excluded)
-        private static int Stock()
-        {
-            int n = 0;
-            foreach (var l in Util.Find<TorpedoLauncher>()) if (l != null && l.Torpedo != null && Util.IsPlayers(l)) n++;
-            foreach (var st in Util.Find<Storage>())
-            {
-                if (st == null || st is TorpedoLauncherGroup || st.GetComponentInParent<UBOAT.Game.Scene.Characters.PlayableCharacter>() != null) continue;
-                for (int i = 0; i < Util.Slots(st); i++) if (st.GetItemAt(i) is StoredTorpedo) n++;
-            }
-            return n;
-        }
+        private static int Stock() { int a, b, m; return Util.TorpedoStock(out a, out b, out m); }
 
         public override void Tick()
         {
@@ -32729,7 +32773,7 @@ namespace UboatToolkit.Modules
 
             if (Settings.B("CheatCrewNeverTired"))
             {
-                if (crew == null) crew = Object.FindObjectOfType<PlayerCrew>();
+                if (crew == null) crew = Util.Crew;
                 if (crew != null && crew.Characters != null)
                     foreach (var c in crew.Characters) if (c != null) c.Energy = 1f;
             }
@@ -32884,7 +32928,7 @@ namespace UboatToolkit.Modules
 
         private static PlayerCrew Crew()
         {
-            if (crewCache == null && Time.unscaledTime >= crewRetry) { crewRetry = Time.unscaledTime + 30f; crewCache = Object.FindObjectOfType<PlayerCrew>(); }
+            if (crewCache == null && Time.unscaledTime >= crewRetry) { crewRetry = Time.unscaledTime + 30f; crewCache = Util.Crew; }
             return crewCache;
         }
 
@@ -33360,7 +33404,7 @@ namespace UboatToolkit.Modules
         // Groups with the same job swap their watch hours (e.g. tired watch goes to bed).
         private static void SwapShifts()
         {
-            var crew = Object.FindObjectOfType<PlayerCrew>();
+            var crew = Util.Crew;
             if (crew?.SailorGroups == null) return;
             int swapped = 0;
             foreach (var role in crew.SailorGroups.Where(g => g != null && g.Enabled && !g.Hidden).GroupBy(g => g.Role))
@@ -37389,7 +37433,7 @@ namespace UboatToolkit.Modules
         {
             if (!Settings.B("FixOffNavmeshCrew") || !Util.ShipReady || Time.unscaledTime < next) return;
             next = Time.unscaledTime + 3f;
-            if (crew == null) crew = Object.FindObjectOfType<PlayerCrew>();
+            if (crew == null) crew = Util.Crew;
             if (crew == null || crew.Characters == null) return;
             int fixedCount = 0;
             foreach (var c in crew.Characters)
