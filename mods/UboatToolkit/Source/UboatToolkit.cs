@@ -3347,7 +3347,6 @@ namespace UboatToolkit
             Bool(Tools, "MapPixelSample", "Karte: Pixel-Messung der Raster-Beschriftung ins Log (Kontrast, Lesbarkeit, je Stil und Ebene)", false);
             Bool(Tools, "LookoutLog", "Ausguck: ausführliches Log (Sicht, Rauch, Meldungen)", false);
             Bool(Tools, "CrewSkillLog", "Schützen/Hydrophon: Log", false);
-            Bool(Tools, "DiagLogs", "Fehlersuche: Crew-Logs eingeschaltet halten (Crew-KI + Offiziers-Wachen; aus = die einzelnen Schalter gelten)", true);
             Bool(Tools, "CrewAILog", "Crew-KI: ausführliches Log (große Dateien, Ordner UboatToolkit/CrewKI, ab nächstem Start)", false);
             Num(Tools, "GcSliceMs", "Speicher-Müllabfuhr: max. ms pro Bild (0 = Spielwert, kleiner = weniger Ruckler)", 0, 0, 10, 0.5f);
             Bool(Tools, "AutoCleanCache", "Cache aufräumen beim Spielstart: alte Daten-Cache, Absturzberichte, Mod-Logs (Spielstände nie)", true);
@@ -3738,8 +3737,6 @@ namespace UboatToolkit
                     if (o.IsBool) o.Value = (v == "1" || v == "true" || v == "on" || v == "ja") ? 1 : 0;
                     else if (float.TryParse(v.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var f)) o.Value = o.Min < 0f ? Mathf.Max(o.Min, f) : Mathf.Max(0f, f); // no upper cap: INI may go beyond the menu range
                 }
-                // 0.3.69 (DoMe 2026-11-16: "freigabe für jede log die du brauchst"): while DiagLogs is on, the crew logs
-                // needed for the open crew problems are switched on at every start.
                 if (legacySensor > 0f && !newSensorKeys)
                     foreach (var k in new[] { "CheatRangeHydro", "CheatRangeSonar", "CheatRangeRadar", "CheatRangeRadarWarn", "CheatRangeLookout" }) Set(k, legacySensor);
                 // 0.4.28 (DoMe: separate "switch ventilation on" and "insert absorber"): the old joint switch is carried over once.
@@ -3755,7 +3752,9 @@ namespace UboatToolkit
                 for (int i = 0; i + 1 < splitAll.Count; i += 2)
                     if (seen.Contains(splitAll[i]) && !seen.Contains(splitAll[i + 1]) && Get(splitAll[i + 1]) != null)
                     { Set(splitAll[i + 1], F(splitAll[i])); Util.Log("Schalter geteilt: „" + Get(splitAll[i + 1]).Label.Trim() + "“ übernimmt den Wert des alten Kombi-Schalters (" + (B(splitAll[i]) ? "an" : "aus") + ")"); }
-                if (B("DiagLogs")) { Set("CrewAILog", 1); Set("OfficerWatchLog", 1); }
+                // 0.4.98 (rule AG-CODE-011 audit K2 + DoMe 2026-11-18 "kombischalter sind grundsätzlich eher schlecht"): the
+                // joint switch "DiagLogs" is gone. It turned CrewAILog and OfficerWatchLog on at every start, so both were
+                // never switchable alone. They keep the value they have now (it was written back as on).
                 // Write back so new settings from a mod update appear in the file.
                 Save();
                 Util.Safe("Keys.LogTable", Keys.LogTable);
