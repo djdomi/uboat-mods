@@ -18078,6 +18078,9 @@ namespace UboatToolkit.Modules
                 if (g != null && !g.IsAntiAircraftWeapon && Util.IsPlayers(g)) { deck88 = g; break; }
             foreach (var gun in Util.Find<Gun>())
             {
+                // 0.4.98: a hold fire that came from the save or from any other game moment (not picked by the player in
+                // this session) also goes to the default; owner GunModes.Default, this is only one more caller.
+                GunModes.Default(gun, "stand ohne dein Wort darauf, z. B. aus dem Spielstand");
                 // QoL: player guns attack ships AND aircraft (the game's menu only offers one or the other; enemy flak
                 // already uses both). Preference per gun type in Weapons_PreferPatch. "Clear" (hold fire) stays.
                 if (Settings.B("AAGunBothTargets") && Util.IsPlayers(gun) && !Util.WarthogModOwns(ship) && !GunModes.Single.Contains(gun.GetInstanceID())
