@@ -1372,15 +1372,8 @@ namespace UboatToolkit.Modules.Warthog
         }
     }
 
-    // passive: exact values (distance, speed, course) also surfaced
-    [HarmonyPatch(typeof(Hydrophone), nameof(Hydrophone.AllowOnlyCrudeEstimations), MethodType.Getter)]
-    internal static class WarthogSonar_ExactPatch
-    {
-        private static void Postfix(Hydrophone __instance, ref bool __result)
-        {
-            if (__result && WarthogSonar.On && Settings.B("WhPassive") && Settings.B("WhPassiveSame") && Util.IsPlayers(__instance)) __result = false;
-        }
-    }
+    // passive: exact values (distance, speed, course) also surfaced. 0.4.97 (rule AG-CODE-011): no own patch; the
+    // Toolkit's one owner (Sensor_ExactTargetsPatch) reads the flag "PassiveSonarSame" below.
 
     // active: bow array = front half, stern array = rear half (both = all around)
     [HarmonyPatch(typeof(ActiveSonar), nameof(ActiveSonar.InArc))]
@@ -1750,7 +1743,6 @@ namespace UboatToolkit.Modules.Warthog
                 "UboatToolkit.Modules.Warthog.WarthogNetCutter_CollisionPatch",
                 "UboatToolkit.Modules.Warthog.WarthogSnorkel_UpdatePatch",
                 "UboatToolkit.Modules.Warthog.WarthogSonar_UnmannedPatch",
-                "UboatToolkit.Modules.Warthog.WarthogSonar_ExactPatch",
                 "UboatToolkit.Modules.Warthog.WarthogSonar_ArcPatch",
                 "UboatToolkit.Modules.Warthog.WarthogSonar_QuietPingPatch",
                 "UboatToolkit.Modules.Warthog.WarthogWeapons_RemotePatch"

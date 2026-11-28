@@ -1887,7 +1887,6 @@ namespace UboatToolkit
             "UboatToolkit.Modules.AchievementTools_StartDiag",
             "UboatToolkit.Modules.AchievementTools_UnlockLog",
             "UboatToolkit.Modules.ActiveSonar_SpotPatch",
-            "UboatToolkit.Modules.ActiveSonar_ExactPatch",
             "UboatToolkit.Modules.ActiveSonar_ObsPatch",
             "UboatToolkit.Modules.AutoDetail_NearbyGroupsPatch",
             "UboatToolkit.Modules.AutoDetail_VirtualShipsPatch",
@@ -18946,20 +18945,21 @@ namespace UboatToolkit.Modules
     }
 
     // ...and the values (distance, speed, course) are exact while the echo comes back.
-    [HarmonyPatch(typeof(Hydrophone), nameof(Hydrophone.AllowOnlyCrudeEstimations), MethodType.Getter)]
+    // 0.4.97 (rule AG-CODE-011): no own patch any more; the one owner of "our hydrophone gives exact values" is
+    // Sensor_ExactTargetsPatch, which asks PingReaches.
     internal static class ActiveSonar_ExactPatch
     {
         internal static DirectObservation Now;
-        private static void Postfix(Hydrophone __instance, ref bool __result)
+        internal static bool PingReaches(Hydrophone h)
         {
-            if (!ActiveSonar.Active || !Settings.B("ActiveSonar")) return;
+            if (!ActiveSonar.Active || !Settings.B("ActiveSonar")) return false;
             // 0.4.22 (option audit): only OUR hydrophone, and only for the contact the ping really reaches (range + arc).
             var ship = Util.PlayerShip;
-            if (ship == null || __instance.ParentEntity != ship) return;
+            if (ship == null || h.ParentEntity != ship) return false;
             var o = Now;
-            if (o == null || o.Entity == null) return;
+            if (o == null || o.Entity == null) return false;
             float d = (o.Entity.transform.position - ship.transform.position).magnitude;
-            if (d <= Settings.F("SonarRange") && ActiveSonar.InArc(ship, o.Entity)) __result = false;
+            return d <= Settings.F("SonarRange") && ActiveSonar.InArc(ship, o.Entity);
         }
     }
     [HarmonyPatch(typeof(DirectObservation), "AddTrackingProgress")]
@@ -32123,9 +32123,12 @@ namespace UboatToolkit.Modules
     internal static class Sensor_ExactTargetsPatch
     {
         // 0.4.29 (player-only rule): only the player's own hydrophone, never an enemy one.
+        // 0.4.97 (rule AG-CODE-011): the ONE patch of this getter (was three: this cheat, the active-sonar ping and the
+        // Warthog add-on's "passive surfaced and fast as good"). Reasons: cheat, ping reaches this contact, add-on flag.
         private static void Postfix(Hydrophone __instance, ref bool __result)
         {
-            if (Settings.B("CheatExactTargets") && Util.IsPlayers(__instance)) __result = false;
+            if (!__result || __instance == null || !Util.IsPlayers(__instance)) return;
+            if (Settings.B("CheatExactTargets") || ActiveSonar_ExactPatch.PingReaches(__instance) || Addons.Flag("PassiveSonarSame")) __result = false;
         }
     }
 
