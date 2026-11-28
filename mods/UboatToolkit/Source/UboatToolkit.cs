@@ -13048,6 +13048,8 @@ namespace UboatToolkit.Modules.CrewAi
         }
     }
 
+    // 0.4.97 (rule AG-CODE-011): the Patch_Order_* classes are the ONE owner of "an action went into / out of a man's
+    // queue". They tell OrderTracker and WatchClaims (before, WatchClaims had 4 own copies of these patches).
     [HarmonyPatch(typeof(ActionQueue), "Add", new Type[] { typeof(CharacterAction) })]
     internal static class Patch_Order_Add
     {
@@ -13076,6 +13078,8 @@ namespace UboatToolkit.Modules.CrewAi
         {
             try { OrderTracker.NoteRemoved(__instance, action, "Remove"); }
             catch (Exception e) { DiagLog.WriteError("Order.Remove", e); }
+            try { WatchClaims.NoteRemoved(action); }
+            catch (Exception e) { DiagLog.WriteError("WatchClaims.Remove", e); }
         }
     }
 
@@ -13088,7 +13092,11 @@ namespace UboatToolkit.Modules.CrewAi
             {
                 var acts = __instance != null ? __instance.Actions : null;
                 if (acts == null || index < 0 || index >= acts.Count) return;
-                OrderTracker.NoteRemoved(__instance, acts[index], "RemoveAt");
+                var a = acts[index];
+                try { OrderTracker.NoteRemoved(__instance, a, "RemoveAt"); }
+                catch (Exception e) { DiagLog.WriteError("Order.RemoveAt", e); }
+                try { WatchClaims.NoteRemoved(a); }
+                catch (Exception e) { DiagLog.WriteError("WatchClaims.RemoveAt", e); }
             }
             catch (Exception e) { DiagLog.WriteError("Order.RemoveAt", e); }
         }
@@ -13101,6 +13109,8 @@ namespace UboatToolkit.Modules.CrewAi
         {
             try { OrderTracker.NoteQueued(__instance, action); }
             catch (Exception e) { DiagLog.WriteError("Order.AddPreStarted", e); }
+            try { WatchClaims.NoteQueued(__instance, action); }   // a watch post is claimed only by a started action
+            catch (Exception e) { DiagLog.WriteError("WatchClaims.AddPreStarted", e); }
         }
     }
 
@@ -13111,6 +13121,8 @@ namespace UboatToolkit.Modules.CrewAi
         {
             try { OrderTracker.NoteQueued(__instance, action); }
             catch (Exception e) { DiagLog.WriteError("Order.ResetAndAddPreStarted", e); }
+            try { WatchClaims.NoteQueued(__instance, action); }
+            catch (Exception e) { DiagLog.WriteError("WatchClaims.ResetAndAddPreStarted", e); }
         }
     }
 
@@ -14596,50 +14608,6 @@ namespace UboatToolkit.Modules.CrewAi
         }
     }
 
-    [HarmonyPatch(typeof(ActionQueue), "AddPreStarted", new Type[] { typeof(CharacterAction) })]
-    internal static class Patch_WatchClaims_AddPreStarted
-    {
-        static void Postfix(ActionQueue __instance, CharacterAction action)
-        {
-            try { WatchClaims.NoteQueued(__instance, action); }
-            catch (Exception e) { DiagLog.WriteError("WatchClaims.AddPreStarted", e); }
-        }
-    }
-
-    [HarmonyPatch(typeof(ActionQueue), "ResetAndAddPreStarted", new Type[] { typeof(CharacterAction) })]
-    internal static class Patch_WatchClaims_ResetAndAddPreStarted
-    {
-        static void Postfix(ActionQueue __instance, CharacterAction action)
-        {
-            try { WatchClaims.NoteQueued(__instance, action); }
-            catch (Exception e) { DiagLog.WriteError("WatchClaims.ResetAndAddPreStarted", e); }
-        }
-    }
-
-    [HarmonyPatch(typeof(ActionQueue), "Remove", new Type[] { typeof(CharacterAction), typeof(bool) })]
-    internal static class Patch_WatchClaims_Remove
-    {
-        static void Prefix(CharacterAction action)
-        {
-            try { WatchClaims.NoteRemoved(action); }
-            catch (Exception e) { DiagLog.WriteError("WatchClaims.Remove", e); }
-        }
-    }
-
-    [HarmonyPatch(typeof(ActionQueue), "RemoveAt", new Type[] { typeof(int) })]
-    internal static class Patch_WatchClaims_RemoveAt
-    {
-        static void Prefix(ActionQueue __instance, int index)
-        {
-            try
-            {
-                var acts = __instance != null ? __instance.Actions : null;
-                if (acts == null || index < 0 || index >= acts.Count) return;
-                WatchClaims.NoteRemoved(acts[index]);
-            }
-            catch (Exception e) { DiagLog.WriteError("WatchClaims.RemoveAt", e); }
-        }
-    }
 }
 
 // ====================================================================================================
