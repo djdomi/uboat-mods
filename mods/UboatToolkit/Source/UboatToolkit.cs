@@ -18283,6 +18283,7 @@ namespace UboatToolkit.Modules
             {
                 bool air = __instance.IsAntiAircraftWeapon;
                 var first = Find.Invoke(__instance, new object[] { !air, air }) as UBOAT.Game.Scene.Entities.Entity;
+                if (TooFar(__instance, first)) first = null;
                 __result = first != null ? first : Find.Invoke(__instance, new object[] { air, !air }) as UBOAT.Game.Scene.Entities.Entity;
                 // 0.4.84 (DoMe: 5 guns should take 5 targets): with "Schützen verteilen" on, a gun whose own kind of
                 // target already has another of our guns on it takes a target of the OTHER kind that has none
@@ -18301,8 +18302,26 @@ namespace UboatToolkit.Modules
         // within AAEngageKm; farther ones are ignored (ships still count), so no ammo is wasted.
         private static void Postfix(Gun __instance, ref UBOAT.Game.Scene.Entities.Entity __result)
         {
-            if (__result == null || !(__result is UBOAT.Game.Scene.Entities.Aircraft) || !Settings.B("AASaveAmmo") || !Util.IsPlayers(__instance)) return;
-            if (Vector3.Distance(__instance.transform.position, __result.transform.position) > Settings.F("AAEngageKm") * 1000f) __result = null;
+            if (TooFar(__instance, __result)) __result = null;
+        }
+        private static readonly AccessTools.FieldRef<Gun, Parameter> RangeP = AccessTools.FieldRefAccess<Gun, Parameter>("range");
+        // The ONE check "this target is too far for our gun" (used here and by GunSpread_Patch):
+        // - aircraft: farther than AAEngageKm (switch AASaveAmmo);
+        // - 0.4.98 (DoMe's card 2026-11-28 "Flugzeuge weit, Schiffe nah"; log 09:30: the 43U took a freighter at 16.5 km
+        //   because AAGunRange=40 km): flak and MG take a ship only inside the game's own range of that gun. The long
+        //   range from AAGunRange stays for aircraft.
+        internal static float GameRange(Gun g)
+        {
+            try { var r = RangeP(g); return r != null ? r.GetValueExcludingModifier(Util.ModifierName) : 0f; } catch { return 0f; }
+        }
+        internal static bool TooFar(Gun g, UBOAT.Game.Scene.Entities.Entity e)
+        {
+            if (g == null || e == null || !Util.IsPlayers(g)) return false;
+            float d = Vector3.Distance(g.transform.position, e.transform.position);
+            if (e is UBOAT.Game.Scene.Entities.Aircraft) return Settings.B("AASaveAmmo") && d > Settings.F("AAEngageKm") * 1000f;
+            if (!g.IsAntiAircraftWeapon) return false;
+            float real = GameRange(g);
+            return real > 0f && d > real;
         }
     }
 }
@@ -18636,7 +18655,6 @@ namespace UboatToolkit.Modules
                 if (guns == null) return;
                 bool air = __result is Aircraft;
                 Vector3 pos = __instance.transform.position;
-                float maxAir = Settings.B("AASaveAmmo") ? Settings.F("AAEngageKm") * 1000f : float.MaxValue;
                 var list = obs.GetObservationsDirect();
                 var own = obs.SandboxEntity != null ? obs.SandboxEntity.FalseFlagCountry : null;
                 if (own == null) return;
@@ -18650,7 +18668,7 @@ namespace UboatToolkit.Modules
                     if (e != __result)
                     {
                         if (GameRefuses(o, own) != null) continue;
-                        if (air && Vector3.Distance(pos, e.transform.position) > maxAir) continue;
+                        if (Weapons_PreferPatch.TooFar(__instance, e)) continue;
                     }
                     cand.Add(e);
                 }
@@ -18743,7 +18761,7 @@ namespace UboatToolkit.Modules
                   .Append(", Schüsse ").Append(sh).Append(", geladen ").Append(g.AmmoCount);
                 if (obs == null || obs.SandboxEntity == null) { sb.Append(", kein Beobachter am Geschütz"); continue; }
                 float range = 0f; try { range = (float)RangeP(g); } catch { }
-                sb.Append(", Reichweite ").Append((range / 1000f).ToString("0.0")).Append(" km");
+                sb.Append(", Reichweite ").Append((range / 1000f).ToString("0.0")).Append(" km (Spielwert ").Append((Weapons_PreferPatch.GameRange(g) / 1000f).ToString("0.0")).Append(" km)");
                 bool ships = (g.TargetingMode & ArtilleryTargetingMode.Ships) != 0, air = (g.TargetingMode & ArtilleryTargetingMode.Aircrafts) != 0;
                 var own = obs.SandboxEntity.FalseFlagCountry;
                 var list = obs.GetObservationsDirect();
