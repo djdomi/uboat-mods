@@ -3888,6 +3888,7 @@ namespace UboatToolkit
             Modules.Add(new Modules.AutoDetail());
             Modules.Add(new Modules.WolfpackStep());
             Modules.Add(new Modules.CrewAiThrottle());
+            Modules.Add(new Modules.CrewAi.CrewAIRestTick());
             Modules.Add(new Modules.GunSmoke());
             Modules.Add(new Modules.DiveAngle());
             Modules.Add(new Modules.PortDefense());
@@ -11324,6 +11325,7 @@ namespace UboatToolkit.Modules.CrewAi
 
     internal static class CrewAIInstall
     {
+        internal static bool Installed;   // the Crew-KI patches are in (only then its own parts tick)
         internal static void Install(Harmony harmony)
         {
             try
@@ -11332,6 +11334,7 @@ namespace UboatToolkit.Modules.CrewAi
                 DiagLog.Init();
                 int failed;
                 int patched = CrewAIPatching.PatchOwnClasses(harmony, out failed);
+                Installed = true;
                 DiagLog.Write("=== Crew-KI (UBOAT Toolkit v" + DiagLog.ManifestVersion() + ") geladen ===" +
                               (DiagToggles.Verbose ? " (verbose logging)" : ""));
                 DiagLog.Write("[Patches] " + patched + " patch class(es) applied" + (failed > 0 ? ", " + failed + " FAILED (see output_log.txt)" : ""));
@@ -11596,6 +11599,9 @@ namespace UboatToolkit.Modules.CrewAi
         }
     }
 
+    // 0.4.96 (rule AG-CODE-011): the ONE place that writes down "a man starts a task" for the diagnosis
+    // (churn, behaviour log, and in verbose mode the discovery catalogue; before, Patch_Discover_StartBehaviour did
+    // that on its own). The cooldown notes the start itself in Patch_Cooldown_Enforce.
     [HarmonyPatch(typeof(CharacterAI), "StartBehaviour", new Type[] { typeof(AIBehaviour) })]
     internal static class Patch_CharacterAI_StartBehaviour
     {
@@ -11606,7 +11612,11 @@ namespace UboatToolkit.Modules.CrewAi
                 string owner = __instance != null ? __instance.name : "unknown";
                 string b = behaviour != null ? behaviour.GetType().Name : "null";
                 ChurnTracker.NoteStart(owner, b);
-                BehaviourCooldown.NoteBehaviourStarted(owner, b);
+                if (DiagToggles.Verbose)   // v1.0.0: discovery is a dev aid
+                {
+                    try { Discovery.NoteBehaviour(behaviour, __instance); Discovery.MaybeSnapshotCharacters(); Discovery.MaybeSummary(); }
+                    catch (Exception de) { DiagLog.WriteError("Discover.StartBehaviourHook", de); }
+                }
                 if (!DiagToggles.LogBehaviours || !DiagLog.ShouldLog(owner)) return;
                 DiagLog.Write("[Behaviour] StartBehaviour | owner=" + owner + " behaviour=" + b);
             }
@@ -12057,22 +12067,6 @@ namespace UboatToolkit.Modules.CrewAi
         public static string SafeCharName(PlayableCharacter c)
         {
             try { return c != null ? c.Name : "null"; } catch { return "?"; }
-        }
-    }
-
-    [HarmonyPatch(typeof(CharacterAI), "StartBehaviour", new Type[] { typeof(AIBehaviour) })]
-    internal static class Patch_Discover_StartBehaviour
-    {
-        static bool Prepare() { return DiagToggles.Verbose; }   // v1.0.0: discovery is a dev aid
-        static void Postfix(CharacterAI __instance, AIBehaviour behaviour)
-        {
-            try
-            {
-                Discovery.NoteBehaviour(behaviour, __instance);
-                Discovery.MaybeSnapshotCharacters();
-                Discovery.MaybeSummary();
-            }
-            catch (Exception e) { DiagLog.WriteError("Discover.StartBehaviourHook", e); }
         }
     }
 
@@ -13929,13 +13923,12 @@ namespace UboatToolkit.Modules.CrewAi
         }
     }
 
-    [HarmonyPatch(typeof(CharacterAI), "StartBehaviour", new Type[] { typeof(AIBehaviour) })]
-    internal static class Patch_Rest_Tick
+    // 0.4.96 (rule AG-CODE-011): the rest controller is ticked by the Toolkit's own clock (module Frame, it throttles
+    // itself to RestToggles.TickSeconds). Before, it used "a man starts a task" as its clock (Patch_Rest_Tick), so it
+    // stood still while nobody started anything.
+    public class CrewAIRestTick : global::UboatToolkit.ModuleBase
     {
-        static void Postfix()
-        {
-            try { RestController.MaybeTick(); } catch { }
-        }
+        public override void Frame() { if (CrewAIInstall.Installed) { try { RestController.MaybeTick(); } catch { } } }
     }
 }
 
@@ -34909,11 +34902,12 @@ namespace UboatToolkit.Modules.CrewAi
             {
                 if (behaviour == null) return;
                 string type = behaviour.GetType().Name;
-                if (BehaviourCooldown.IsExempt(type)) return;
-
                 string who = null;
                 try { who = __instance != null ? __instance.name : null; } catch { }
                 if (who == null) return;
+                // 0.4.96 (rule AG-CODE-011): the cooldown notes the start itself (was done in the diagnosis patch)
+                BehaviourCooldown.NoteBehaviourStarted(who, type);
+                if (BehaviourCooldown.IsExempt(type)) return;
 
                 if (BehaviourCooldown.IsOnCooldown(who, type))
                 {
