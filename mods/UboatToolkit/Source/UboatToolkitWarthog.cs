@@ -1693,19 +1693,23 @@ namespace UboatToolkit.Modules.Warthog
         }
     }
 
-    [HarmonyPatch(typeof(Gun), "Fire")]
-    internal static class WarthogWeapons_FirePatch
+    // own-boat guard. 0.4.96 (rule AG-CODE-011): no own Gun.Fire patch any more; the check is registered with the one
+    // owner of "may this shot happen" (GunShells.Blockers) and returns true = do not fire.
+    internal static class WarthogWeapons_OwnBoatGuard
     {
         private static readonly AccessTools.FieldRef<Gun, Transform> Origin = AccessTools.FieldRefAccess<Gun, Transform>("originTransform");
+        private static readonly AccessTools.FieldRef<Gun, Vector2> Angles = AccessTools.FieldRefAccess<Gun, Vector2>("angles");
         private static readonly RaycastHit[] hits = new RaycastHit[16];
+        private static bool hooked;
+        internal static void Hook() { if (hooked) return; hooked = true; UboatToolkit.Modules.GunShells.Blockers.Add(Blocks); }
 
-        // own-boat guard
-        private static bool Prefix(Gun __instance, Vector2 ___angles, ref Shell __result)
+        private static bool Blocks(Gun __instance)
         {
-            if (!WarthogWeapons.On || !Settings.B("WhOwnBoatGuard") || !Util.IsPlayers(__instance)) return true;
+            if (!WarthogWeapons.On || !Settings.B("WhOwnBoatGuard")) return false;
             var origin = Origin(__instance);
             var ship = Util.PlayerShip;
-            if (origin == null || ship == null) return true;
+            if (origin == null || ship == null) return false;
+            var ___angles = Angles(__instance);
             Vector3 dir = origin.TransformDirection(Quaternion.Euler(___angles.x, ___angles.y, 0f) * Vector3.forward);
             Vector3 from = origin.position + dir * 2.5f;   // start in front of the gun's own parts
             int n = Physics.RaycastNonAlloc(from, dir, hits, 120f, ~0, QueryTriggerInteraction.Ignore);
@@ -1713,9 +1717,9 @@ namespace UboatToolkit.Modules.Warthog
             {
                 var c = hits[i].collider;
                 if (c == null || c.transform.IsChildOf(__instance.transform)) continue;
-                if (c.transform.IsChildOf(ship.transform)) { __result = null; return false; } // would hit our own boat
+                if (c.transform.IsChildOf(ship.transform)) return true; // would hit our own boat
             }
-            return true;
+            return false;
         }
     }
 }
@@ -1732,7 +1736,7 @@ namespace UboatToolkit.Modules.Warthog
         internal static ToolkitAddon ToolkitAddon() => new ToolkitAddon
         {
             Name = "Warthog-Teile",
-            RegisterSettings = WarthogSettings.Register,
+            RegisterSettings = () => { WarthogSettings.Register(); WarthogWeapons_OwnBoatGuard.Hook(); },
             Modules = WarthogModules.All,
             Tab = WarthogSettings.Tab, TabVisible = () => !Util.WarthogModPresent, DrawTab = WarthogTab.Draw,
             Rests = () => Util.WarthogModOwns(Util.PlayerShip), RestReason = "Warthog-Mod ist installiert und sein Boot ist in Benutzung, die Wirkung kommt allein von ihm",
@@ -1749,8 +1753,7 @@ namespace UboatToolkit.Modules.Warthog
                 "UboatToolkit.Modules.Warthog.WarthogSonar_ExactPatch",
                 "UboatToolkit.Modules.Warthog.WarthogSonar_ArcPatch",
                 "UboatToolkit.Modules.Warthog.WarthogSonar_QuietPingPatch",
-                "UboatToolkit.Modules.Warthog.WarthogWeapons_RemotePatch",
-                "UboatToolkit.Modules.Warthog.WarthogWeapons_FirePatch"
+                "UboatToolkit.Modules.Warthog.WarthogWeapons_RemotePatch"
             },
             Split = new[] { "WhSilentVent", "WhVentAlwaysOn" },
             Texts = m =>

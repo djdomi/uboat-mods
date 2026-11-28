@@ -1930,7 +1930,6 @@ namespace UboatToolkit
             "UboatToolkit.Modules.CrewLod_AnalyzeFast",
             "UboatToolkit.Modules.CrewLod_Deformer",
             "UboatToolkit.Modules.CrewSkills_BearingPatch",
-            "UboatToolkit.Modules.CrewSkills_RangingPatch",
             "UboatToolkit.Modules.CrewSkills_TargetPatch",
             "UboatToolkit.Modules.AirNorm_Patch",
             "UboatToolkit.Modules.TightPack_NoSlot",
@@ -1940,7 +1939,6 @@ namespace UboatToolkit
             "UboatToolkit.Modules.DeckCrew_NoRagdollPatch",
             "UboatToolkit.Modules.DeckGun_FireTranspiler",
             "UboatToolkit.Modules.DeckGun_ReloadTranspiler",
-            "UboatToolkit.Modules.DeckGun_FireGate",
             "UboatToolkit.Modules.DeckGun_CanFire",
             "UboatToolkit.Modules.DeckGun_UseGunState",
             "UboatToolkit.Modules.EnemyHitLog",
@@ -2117,7 +2115,6 @@ namespace UboatToolkit
             "UboatToolkit.Modules.UniqueNames_Patch",
             "UboatToolkit.Modules.VoiceLimit_SayPatch",
             "UboatToolkit.Modules.Weapons_EnemyFirePatch",
-            "UboatToolkit.Modules.Weapons_FirePatch",
             "UboatToolkit.Modules.Weapons_SoundPatch",
             "UboatToolkit.Modules.Weapons_InfiniteReload",
             "UboatToolkit.Modules.Weapons_PreferPatch",
@@ -8499,21 +8496,6 @@ namespace UboatToolkit.Modules
             {
                 var c = Collected[i];
                 Imgui.Label(c.Clock + "  " + c.Text + " - Vorschlag: " + ActName[(int)c.Advice], 660);
-            }
-        }
-    }
-
-    // 0.4.81: "Kurs halten, während Geschütze feuern" needs to know when one of OUR guns fired. Was only set by the
-    // Warthog add-on file, so the option did nothing without it.
-    [HarmonyPatch(typeof(Gun), "Fire")]
-    internal static class Thrusters_OwnGunFirePatch
-    {
-        private static void Postfix(Gun __instance, global::UBOAT.Game.Scene.Entities.Shell __result)
-        {
-            if (__result != null && Util.IsPlayers(__instance))
-            {
-                Thrusters.LastGunShot = Time.time;
-                int n; GunSpread_Patch.Shots.TryGetValue(__instance, out n); GunSpread_Patch.Shots[__instance] = n + 1;
             }
         }
     }
@@ -15114,55 +15096,6 @@ namespace UboatToolkit.Modules
         }
     }
 
-    // Gun ranging: bigger step per shot.
-    [HarmonyPatch(typeof(Gun), "Fire")]
-    internal static class CrewSkills_RangingPatch
-    {
-        [HarmonyPriority(Priority.Last)]
-        private static void Prefix(Gun __instance, bool ___manualAim, float ___currentAccuracy, out float __state)
-        {
-            __state = -1f;
-            if (!___manualAim && Util.IsPlayers(__instance)) __state = ___currentAccuracy;
-        }
-
-        private static void Postfix(Gun __instance, ref float ___currentAccuracy, float __state)
-        {
-            if (__state < 0f) return;
-            float mul = Settings.F("GunnerRangingSpeed");
-            float step = ___currentAccuracy - __state;
-            if (mul > 1f && step > 0f) ___currentAccuracy = Mathf.Min(1f, __state + step * mul);
-        }
-
-        // The extra spread when the target is not seen with the eyes (constant 0.022 in Gun.Fire).
-        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> code)
-        {
-            var get = AccessTools.Method(typeof(CrewSkills_RangingPatch), nameof(NightPenalty));
-            int n = 0;
-            foreach (var ci in code)
-            {
-                if (ci.opcode == OpCodes.Ldc_R4 && ci.operand is float f && Mathf.Abs(f - 0.022f) < 1e-6f)
-                {
-                    var call = new CodeInstruction(OpCodes.Call, get);
-                    call.labels.AddRange(ci.labels);
-                    call.blocks.AddRange(ci.blocks);
-                    yield return call;
-                    n++;
-                    continue;
-                }
-                yield return ci;
-            }
-            if (n != 1) Util.Log("Schützen: Nacht-Streuung im Spiel nicht gefunden (" + n + "), bleibt wie im Spiel");
-        }
-
-        internal static float NightPenalty()
-        {
-            // Weapons_FirePatch.Current is set only while one of OUR guns fires.
-            if (Weapons_FirePatch.Current == null) return 0.022f;
-            if (Settings.B("CheatPerfectAim")) return 0f;
-            return 0.022f * Mathf.Max(0f, Settings.F("GunnerNightPenalty")) / 100f;
-        }
-    }
-
     // New target: keep more of the ranging.
     [HarmonyPatch(typeof(Gun), "TargetOverride", MethodType.Setter)]
     internal static class CrewSkills_TargetPatch
@@ -15174,9 +15107,7 @@ namespace UboatToolkit.Modules
 
         private static void Postfix(ref float ___currentAccuracy, float __state)
         {
-            if (__state < 0f) return;
-            float keep = Mathf.Clamp(Settings.F("GunnerKeepRanging"), 0f, 100f) / 100f;
-            ___currentAccuracy = Mathf.Max(___currentAccuracy, __state * keep);
+            if (__state >= 0f) ___currentAccuracy = SeaGunHooks.NewTarget(___currentAccuracy, __state);
         }
     }
 }
@@ -16701,8 +16632,6 @@ namespace UboatToolkit.Modules
 
     internal static class EnemyGunnery
     {
-        private static readonly FieldInfo CurrentAccuracyField = AccessTools.Field(typeof(Gun), "currentAccuracy");
-
         public static bool Applies(Gun gun) => gun != null && InScope(gun.ParentEntity);
 
         public static bool InScope(Entity e)
@@ -16747,18 +16676,18 @@ namespace UboatToolkit.Modules
 
         public static float AdjustRanging(float next, Gun gun)
         {
-            if (!Applies(gun) || CurrentAccuracyField == null) return next;
+            if (!Applies(gun)) return next;
             // 0.4.32 (DoMe 2026-11-18: cheat "können sich nicht einschießen"): the accuracy of a non-player gun never rises
             if (Settings.B("CheatEnemyNoRanging"))
             {
-                float before = (float)CurrentAccuracyField.GetValue(gun);
+                float before = gun.CurrentAccuracy;
                 EnemyPacifist.Count("Einschießen verhindert");
                 return next > before ? before : next;
             }
             float k = Settings.B("DgsNpcRangingOn") ? SeaGunCfg.NpcRanging / 100f : 1f;
             if (SeaGunCfg.NpcEvenOut && LacksMerchantCut(gun.ParentEntity)) k *= 0.35f;
             if (k >= 0.999f) return next;
-            float prev = (float)CurrentAccuracyField.GetValue(gun);
+            float prev = gun.CurrentAccuracy;
             return prev + (next - prev) * k;
         }
 
@@ -16801,10 +16730,57 @@ namespace UboatToolkit.Modules
         }
     }
 
+    // 0.4.96 (rule AG-CODE-011): SeaGunHooks is the ONE owner of the hit accuracy of every gun: spread, extra spread
+    // when the target is not seen with the eyes, ranging-in per shot, accuracy right before the shot and ranging
+    // kept on a new target. Before, these were spread over CrewSkills_RangingPatch, Weapons_FirePatch, GunAim_FirePatch
+    // and CrewSkills_TargetPatch, and two of them changed the same ranging step one after the other.
     public static class SeaGunHooks
     {
         public static float Spread(float spread, Gun gun) => EnemyGunnery.AdjustSpread(spread * SeaGunState.SpreadMul(gun), gun);
-        public static float Ranging(float next, Gun gun) => EnemyGunnery.AdjustRanging(next, gun);
+
+        // Ranging step of this shot (the game: acc += (1 - acc) * CrewAccuracy / magazine, only when the crew aims).
+        public static float Ranging(float next, Gun gun)
+        {
+            if (!Util.IsPlayers(gun)) return EnemyGunnery.AdjustRanging(next, gun);
+            if (gun.ManualAim) return next;
+            float prev = gun.CurrentAccuracy, step = next - prev;
+            if (step <= 0f) return next;
+            // the game divides the step by the magazine size; our bigger magazine would make the crew range in slower,
+            // so the step is counted with the game's own magazine size
+            try
+            {
+                float mag = (float)gun.MagazineSize, orig = gun.MagazineSize.GetValueExcludingModifier(Util.ModifierName);
+                if (orig >= 1f && mag > orig + 0.5f) step *= mag / orig;
+            }
+            catch { }
+            float mul = Settings.F("GunnerRangingSpeed");
+            if (mul > 1f) step *= mul;
+            return Mathf.Min(1f, prev + step);
+        }
+
+        // Extra spread when the target is not seen with the eyes (game constant 0.022).
+        public static float Night(Gun gun)
+        {
+            if (!Util.IsPlayers(gun)) return 0.022f;
+            if (Settings.B("CheatPerfectAim")) return 0f;
+            return 0.022f * Mathf.Max(0f, Settings.F("GunnerNightPenalty")) / 100f;
+        }
+
+        // Accuracy right before one of OUR guns fires: aimbot = 100 %, else never below GunnerAccuracy.
+        public static void BeforeShot(Gun gun)
+        {
+            if (Settings.B("CheatPerfectAim")) { gun.CurrentAccuracy = 1f; return; }
+            float acc = Mathf.Clamp01(Settings.F("GunnerAccuracy"));
+            if (acc > 0f && gun.CurrentAccuracy < acc) gun.CurrentAccuracy = acc;
+        }
+
+        // New target: the game keeps 55 % of the ranging; GunnerKeepRanging sets how much stays.
+        public static float NewTarget(float now, float before)
+        {
+            float keep = Mathf.Clamp(Settings.F("GunnerKeepRanging"), 0f, 100f) / 100f;
+            return Mathf.Max(now, before * keep);
+        }
+        public static readonly MethodInfo NightM = AccessTools.Method(typeof(SeaGunHooks), "Night");
         public static float Reload(Gun gun) => SeaGunState.ReloadMul(gun);
 
         // false = treat as crew aim (spread + ranging apply), true = vanilla manual aim.
@@ -16826,13 +16802,23 @@ namespace UboatToolkit.Modules
         }
     }
 
-    // Gun.Fire: hook spread, ranging-in and the two manual-aim gates.
+    // Gun.Fire: hook spread, night spread, ranging-in and the two manual-aim gates (all go to SeaGunHooks).
     [HarmonyPatch(typeof(Gun), "Fire")]
     internal static class DeckGun_FireTranspiler
     {
         private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
         {
             var c = new List<CodeInstruction>(instructions);
+            // extra spread when the target is not seen with the eyes: the constant 0.022 becomes SeaGunHooks.Night(this)
+            int nNight = 0, night = -1;
+            for (int i = 0; i < c.Count; i++)
+                if (c[i].opcode == OpCodes.Ldc_R4 && c[i].operand is float f22 && Mathf.Abs(f22 - 0.022f) < 1e-6f) { night = i; nNight++; }
+            if (nNight == 1 && SeaGunHooks.NightM != null)
+            {
+                c[night].opcode = OpCodes.Ldarg_0; c[night].operand = null;
+                c.Insert(night + 1, new CodeInstruction(OpCodes.Call, SeaGunHooks.NightM));
+            }
+            else Util.Log("Schützen: Nacht-Streuung im Spiel nicht gefunden (" + nNight + "), bleibt wie im Spiel");
             int spread = -1, nSpread = 0, gate = -1, nGate = 0, learn = -1, nLearn = 0, store = -1;
             for (int i = 0; i + 1 < c.Count; i++)
                 if (SeaGunHooks.IsLoad(c[i], "inaccuracyMultiplier") && c[i + 1].opcode == OpCodes.Mul) { spread = i + 1; nSpread++; }
@@ -16892,25 +16878,6 @@ namespace UboatToolkit.Modules
             for (int k = sites.Count - 1; k >= 0; k--)
                 c.InsertRange(sites[k], new[] { new CodeInstruction(OpCodes.Ldarg_0), new CodeInstruction(OpCodes.Call, SeaGunHooks.ReloadM), new CodeInstruction(OpCodes.Mul) });
             return c;
-        }
-    }
-
-    // In a high sea the gun cannot fire at all (star shells excepted).
-    [HarmonyPatch(typeof(Gun), "Fire")]
-    internal static class DeckGun_FireGate
-    {
-        private static readonly FieldInfo Flares = AccessTools.Field(typeof(Gun), "flares");
-
-        private static bool Prefix(Gun __instance, Ammunition ammunition, ref Shell __result)
-        {
-            try
-            {
-                if (!SeaGunState.TooRough(__instance)) return true;
-                if (Flares != null && ammunition != null && ReferenceEquals(ammunition, Flares.GetValue(__instance))) return true;
-                __result = null;
-                return false;
-            }
-            catch { return true; }
         }
     }
 
@@ -17098,14 +17065,59 @@ namespace UboatToolkit.Modules
     //  * Cheat perfect aim: crew always at 100 % ranging, no spread at all (also not at night), and your own
     //    shots use the lead calculation for any enemy within 30 degrees.
     // Collects every shell a gun creates during one Gun.Fire call.
+    // 0.4.96 (rule AG-CODE-011): GunShells is the ONE owner of "a gun fires now": whether the shot may happen at all
+    // (enemy pacifist cheat, too rough sea, checks other parts register in Blockers), which of OUR guns fires (for the
+    // sound limit), the accuracy right before our shot (SeaGunHooks.BeforeShot) and the bookkeeping of our shots.
+    // Before, this was spread over EnemyPacifist_Gun, DeckGun_FireGate, Weapons_FirePatch, Thrusters_OwnGunFirePatch
+    // and WarthogWeapons_FirePatch.
     [HarmonyPatch(typeof(Gun), "Fire")]
     internal static class GunShells
     {
         internal static readonly List<Shell> Fired = new List<Shell>();
         internal static bool Firing;
+        internal static Gun OwnGun;   // set only while one of OUR guns fires
+        // further checks for OUR guns: true = this shot must not happen
+        internal static readonly List<System.Func<Gun, bool>> Blockers = new List<System.Func<Gun, bool>>();
+        private static readonly System.Reflection.FieldInfo Flares = AccessTools.Field(typeof(Gun), "flares");
+
         [HarmonyPriority(Priority.First)]
-        private static void Prefix() { Fired.Clear(); Firing = true; }
-        private static System.Exception Finalizer(System.Exception __exception) { Firing = false; Fired.Clear(); return __exception; }
+        private static bool Prefix(Gun __instance, Ammunition ammunition, ref Shell __result)
+        {
+            Fired.Clear(); Firing = true; OwnGun = null;
+            if (__instance == null) return true;
+            bool own = Util.IsPlayers(__instance);
+            if (!own && Settings.B("CheatPacifistGuns") && EnemyGunnery.InScope(__instance.ParentEntity))
+            {
+                EnemyPacifist.Count("Kanonenschuss verhindert");
+                __result = null; return false;
+            }
+            try
+            {
+                if (SeaGunState.TooRough(__instance) && !(Flares != null && ammunition != null && ReferenceEquals(ammunition, Flares.GetValue(__instance))))
+                { __result = null; return false; }
+            }
+            catch { }
+            if (!own) return true;
+            foreach (var b in Blockers)
+            {
+                bool stop = false;
+                try { stop = b(__instance); } catch { }
+                if (stop) { __result = null; return false; }
+            }
+            OwnGun = __instance;
+            SeaGunHooks.BeforeShot(__instance);
+            return true;
+        }
+
+        private static void Postfix(Gun __instance, Shell __result)
+        {
+            if (__result == null || OwnGun != __instance) return;
+            Thrusters.LastGunShot = Time.time;
+            int n; GunSpread_Patch.Shots.TryGetValue(__instance, out n); GunSpread_Patch.Shots[__instance] = n + 1;
+        }
+
+        // Finalizer: also when the game's Fire throws ("no ammunition left"), so no enemy shot is ever taken for ours.
+        private static System.Exception Finalizer(System.Exception __exception) { Firing = false; Fired.Clear(); OwnGun = null; return __exception; }
     }
     // The pool hands out the shell objects (the tiny LaunchedBy setter could be inlined, so it is not patched).
     [HarmonyPatch(typeof(DWS.Common.Pooling.GlobalPool), nameof(DWS.Common.Pooling.GlobalPool.GetPrefabInstance), new[] { typeof(string), typeof(DWS.Common.Resources.InstantiationFlags) })]
@@ -17131,8 +17143,7 @@ namespace UboatToolkit.Modules
         private static void Prefix(Gun __instance, bool ___manualAim, ref float ___currentAccuracy, ref Entity target)
         {
             if (!Util.IsPlayers(__instance)) return;
-            bool cheat = Settings.B("CheatPerfectAim");
-            if (cheat) ___currentAccuracy = 1f;
+            bool cheat = Settings.B("CheatPerfectAim");   // 100 % accuracy: SeaGunHooks.BeforeShot
             if (!___manualAim || target != null) return;
 
             float cone = cheat ? Mathf.Max(30f, Settings.F("GunAimAssist")) : Settings.F("GunAimAssist");
@@ -18274,66 +18285,27 @@ namespace UboatToolkit.Modules
         }
     }
 
-    // Runs around every shot of a player gun: better accuracy, and marks the shot for the sound limit.
-    [HarmonyPatch(typeof(Gun), "Fire")]
-    internal static class Weapons_FirePatch
-    {
-        public static Gun Current;
-        public static readonly Dictionary<int, float> LastSound = new Dictionary<int, float>();
-
-        private static void Prefix(Gun __instance)
-        {
-            if (!Util.IsPlayers(__instance)) return;
-            Current = __instance;
-            // 0.4.22 (option audit): the value is a lower limit now (0.3 = never worse than 30 %). Before it was added on
-            // every shot on top of the game's own ranging, so even 0.1 was near perfect after a few shots.
-            float acc = Mathf.Clamp01(Settings.F("GunnerAccuracy"));
-            if (acc > 0f && __instance.CurrentAccuracy < acc) __instance.CurrentAccuracy = acc;
-        }
-
-        private static void Postfix(Gun __instance, bool ___manualAim)
-        {
-            // 0.4.22 (option audit): the game divides the crew's ranging step by the magazine size. Our bigger magazine
-            // made the own crew range in that much slower (magazine 200 = practically never). The missing part of the
-            // step is added here, so ranging is as fast as with the game's own magazine.
-            if (___manualAim || !Util.IsPlayers(__instance)) return;
-            try
-            {
-                float mag = (float)__instance.MagazineSize, orig = __instance.MagazineSize.GetValueExcludingModifier(Util.ModifierName);
-                if (orig < 1f || mag <= orig + 0.5f) return;
-                var obs = Traverse.Create(__instance).Field("parentObservator").GetValue<UBOAT.Game.Scene.Entities.Observator>();
-                if (obs == null) return;
-                float a = __instance.CurrentAccuracy;
-                __instance.CurrentAccuracy = Mathf.Clamp01(a + (1f - a) * (float)obs.CrewAccuracy * (1f / orig - 1f / mag));
-            }
-            catch { }
-        }
-
-        // Finalizer, not Postfix: also when the game's Fire throws ("no ammunition left"), so no enemy shot is ever
-        // taken for the player's (night penalty / aimbot values).
-        private static System.Exception Finalizer(System.Exception __exception) { Current = null; return __exception; }
-    }
-
     // Skips the firing sound when the same gun already played one a moment ago.
     [HarmonyPatch]
     internal static class Weapons_SoundPatch
     {
+        private static readonly Dictionary<int, float> LastSound = new Dictionary<int, float>();   // last firing sound per gun
         private static IEnumerable<MethodBase> TargetMethods() =>
             typeof(SoundEffectsDatabase).GetMethods(BindingFlags.Public | BindingFlags.Instance).Where(m => m.Name == "GetClip");
 
         private static bool Prefix(ref ISoundEffect __result)
         {
-            var gun = Weapons_FirePatch.Current;
+            var gun = GunShells.OwnGun;
             float gap = Settings.F("GunSoundGap");
             if (gun == null || gap <= 0f) return true;
             int id = gun.GetInstanceID();
             float now = Time.time;
-            if (Weapons_FirePatch.LastSound.TryGetValue(id, out var last) && now - last < gap)
+            if (LastSound.TryGetValue(id, out var last) && now - last < gap)
             {
                 __result = null;
                 return false;
             }
-            Weapons_FirePatch.LastSound[id] = now;
+            LastSound[id] = now;
             return true;
         }
     }
@@ -32009,19 +31981,6 @@ namespace UboatToolkit.Modules
             foreach (var kv in counts) sb.Append(kv.Key).Append(" ").Append(kv.Value).Append("x, ");
             Util.Log(sb.ToString().TrimEnd(',', ' '));
             counts.Clear();
-        }
-    }
-
-    [HarmonyPatch(typeof(Gun), "Fire")]
-    internal static class EnemyPacifist_Gun
-    {
-        [HarmonyPriority(Priority.First)]
-        private static bool Prefix(Gun __instance, ref Shell __result)
-        {
-            if (!Settings.B("CheatPacifistGuns") || __instance == null || Util.IsPlayers(__instance) || !EnemyGunnery.InScope(__instance.ParentEntity)) return true;
-            __result = null;
-            EnemyPacifist.Count("Kanonenschuss verhindert");
-            return false;
         }
     }
 
