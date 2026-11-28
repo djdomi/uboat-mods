@@ -8978,6 +8978,47 @@ namespace UboatToolkit.Modules.CrewAi
         }
     }
 
+    // 0.4.97 (rule AG-CODE-011): the ONE owner of "may this man be offered this observation post". The game asks in
+    // two ways (GetActionProfit with and without a base value); both patches below only call Refuse.
+    // Rules: attack periscope only for the commander (AttackPeriscopeGate) and a watch post held by another man stays
+    // his (WatchClaims). Before, the periscope rule was written out twice and the watch rule sat in its own patch,
+    // and only on one of the two ways.
+    internal static class ObserveAccess
+    {
+        internal enum Verdict { Free, PeriscopeSkipperOnly, HeldByOther }
+
+        internal static Verdict Refuse(ObserveAction action, Activator activator, PlayableCharacter character, bool noteScored)
+        {
+            if (PeriscopeToggles.AttackPeriscopeSkipperOnly)
+            {
+                try
+                {
+                    AttackPeriscopeGate.NoteSpared(activator);
+                    if (character != null && AttackPeriscopeGate.IsAttackPeriscope(activator))
+                    {
+                        if (noteScored) AttackPeriscopeGate.NoteOnce(action, activator, character, "scored");
+                        if (AttackPeriscopeGate.Denied(action, character)) return Verdict.PeriscopeSkipperOnly;
+                    }
+                }
+                catch (Exception e) { DiagLog.WriteError("AttackPeriscope.GetActionProfit", e); }
+            }
+            if (WatchClaimToggles.Enabled)
+            {
+                try
+                {
+                    PlayableCharacter holder;
+                    if (action != null && !action.IsDirectPlayerOrder && WatchClaims.HeldByOther(activator, character, out holder))
+                    {
+                        WatchClaims.NoteRefused(activator, character, holder);
+                        return Verdict.HeldByOther;
+                    }
+                }
+                catch (Exception e) { DiagLog.WriteError("WatchClaims.Profit", e); }
+            }
+            return Verdict.Free;
+        }
+    }
+
     [HarmonyPatch(typeof(ObserveAction), "GetActionProfit",
         new Type[] { typeof(Activator), typeof(PlayableCharacter) })]
     internal static class Patch_ObserveAction_GetActionProfit
@@ -8985,23 +9026,10 @@ namespace UboatToolkit.Modules.CrewAi
         static void Postfix(ObserveAction __instance, Activator activator,
                             PlayableCharacter character, ref ActionProfit __result)
         {
-            if (!PeriscopeToggles.AttackPeriscopeSkipperOnly) return;
-            try
-            {
-                AttackPeriscopeGate.NoteSpared(activator);
-                if (character == null || !AttackPeriscopeGate.IsAttackPeriscope(activator)) return;
-                AttackPeriscopeGate.NoteOnce(__instance, activator, character, "scored");
-
-                if (AttackPeriscopeGate.Denied(__instance, character))
-                {
-                    __result = new ActionProfit(__result.ProfitForPlayer, 0f);
-                    OptCounters.AttackPeriscopeBlocked++;
-                }
-            }
-            catch (Exception e)
-            {
-                DiagLog.WriteError("AttackPeriscope.GetActionProfit", e);
-            }
+            if (__result.ProfitForAI <= 0f) { ObserveAccess.Refuse(__instance, activator, character, true); return; }   // already refused by the game: only the notes
+            var v = ObserveAccess.Refuse(__instance, activator, character, true);
+            if (v == ObserveAccess.Verdict.PeriscopeSkipperOnly) { __result = new ActionProfit(__result.ProfitForPlayer, 0f); OptCounters.AttackPeriscopeBlocked++; }
+            else if (v == ObserveAccess.Verdict.HeldByOther) __result = new ActionProfit(__result.ProfitForPlayer, -1f);
         }
     }
 
@@ -9012,18 +9040,10 @@ namespace UboatToolkit.Modules.CrewAi
         static void Postfix(ObserveAction __instance, Activator activator,
                             PlayableCharacter character, ref float __result)
         {
-            if (!PeriscopeToggles.AttackPeriscopeSkipperOnly) return;
-            try
-            {
-                AttackPeriscopeGate.NoteSpared(activator);
-                if (character == null || !AttackPeriscopeGate.IsAttackPeriscope(activator)) return;
-                if (AttackPeriscopeGate.Denied(__instance, character) && __result > 0f)
-                {
-                    __result = 0f;
-                    OptCounters.AttackPeriscopeBlocked++;
-                }
-            }
-            catch (Exception e) { DiagLog.WriteError("AttackPeriscope.GetActionProfitFloat", e); }
+            if (__result <= 0f) return;
+            var v = ObserveAccess.Refuse(__instance, activator, character, false);
+            if (v == ObserveAccess.Verdict.PeriscopeSkipperOnly) { __result = 0f; OptCounters.AttackPeriscopeBlocked++; }
+            else if (v == ObserveAccess.Verdict.HeldByOther) __result = -1f;
         }
     }
 
@@ -14573,31 +14593,6 @@ namespace UboatToolkit.Modules.CrewAi
                               " (vanilla would let him walk up and evict the holder)");
             }
             catch { }
-        }
-    }
-
-    [HarmonyPatch(typeof(ObserveAction), "GetActionProfit",
-        new Type[] { typeof(Activator), typeof(PlayableCharacter), typeof(float) })]
-    internal static class Patch_WatchClaims_Profit
-    {
-        static void Postfix(ObserveAction __instance, Activator activator,
-                            PlayableCharacter character, ref float __result)
-        {
-            if (!WatchClaimToggles.Enabled || __result <= 0f) return;
-            try
-            {
-                if (__instance != null && __instance.IsDirectPlayerOrder) return;
-                PlayableCharacter holder;
-                if (WatchClaims.HeldByOther(activator, character, out holder))
-                {
-                    __result = -1f;
-                    WatchClaims.NoteRefused(activator, character, holder);
-                }
-            }
-            catch (Exception e)
-            {
-                DiagLog.WriteError("WatchClaims.Profit", e);
-            }
         }
     }
 
