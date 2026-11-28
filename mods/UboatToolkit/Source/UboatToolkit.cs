@@ -860,7 +860,7 @@ namespace UboatToolkit
             m["Schützen verteilen ihre Ziele (nicht alle auf dasselbe; dein gewähltes Ziel hat Vorrang)"] = "Gunners spread their targets (not all on the same one; your chosen target wins)";
             m["Schützen nehmen zuerst das Schiff oder Flugzeug, das auf uns schießt (dein gewähltes Ziel hat Vorrang)"] = "Gunners first take the ship or aircraft that fires at us (your chosen target wins)";
             m["Geschütze: Schiffe und Flugzeuge zugleich angreifen (88/105 zuerst Schiffe, Flak zuerst Flugzeuge)"] = "Guns: attack ships and aircraft together (88/105 prefer ships, AA prefers aircraft)";
-            m["Geschütze: Feuermodus bleibt, wenn ein Kanonier (neu) ans Geschütz geht (sonst stellt das Spiel auf Feuer einstellen)"] = "Guns: keep fire mode when a gunner (re)starts at a gun (otherwise the game sets hold fire)";
+            m["Geschütze: nie von selbst 'Feuer einstellen' (Kanonier kommt/geht, Ziel weg). Standard: Deckgeschütz Schiffe, Flak Flugzeuge. Dein eigenes 'Feuer einstellen' bleibt"] = "Guns: never hold fire by themselves (gunner comes/goes, target gone). Default: deck gun ships, flak aircraft. Your own hold fire stays";
             m["Meeresboden in der Nähe immer voll laden (auch tiefer als 650 m, für Sicht + Sonar/Tiefenmesser)"] = "Always fully load the nearby sea floor (also deeper than 650 m, for view + sonar/depth gauge)";
             m["  Meeresboden: Radius in km"] = "  Sea floor: radius in km";
             m["Licht automatisch umschalten (#15)"] = "Switch lights automatically (#15)";
@@ -3111,7 +3111,7 @@ namespace UboatToolkit
             Bool(QoL, "GunAttackersFirst", "Schützen nehmen zuerst das Schiff oder Flugzeug, das auf uns schießt (dein gewähltes Ziel hat Vorrang)", false);
             Bool(QoL, "AASaveAmmo", "Flugzeuge nur beschießen, wenn sie nah genug sind (spart Munition)", true);
             Num(QoL, "AAEngageKm", "  Flugzeuge: höchstens so weit beschießen (km)", 2.5f, 0.5f, 10f, 0.5f);
-            Bool(QoL, "KeepGunMode", "Geschütze: Feuermodus bleibt, wenn ein Kanonier (neu) ans Geschütz geht (sonst stellt das Spiel auf Feuer einstellen)", true);
+            Bool(QoL, "KeepGunMode", "Geschütze: nie von selbst 'Feuer einstellen' (Kanonier kommt/geht, Ziel weg). Standard: Deckgeschütz Schiffe, Flak Flugzeuge. Dein eigenes 'Feuer einstellen' bleibt", true);
             Num(QoL, "AAGunShellMps", "Flak: Mündungsgeschwindigkeit in m/s (0 = Spielwert, dann x Geschossgeschwindigkeit; bei eigener Reichweite mindestens so schnell, dass die Granate so weit fliegt)", 0, 0, 5000, 50);
             Num(QoL, "AAGunRateMul", "Flak: Feuerrate x (1 = normal, wirkt auch auf Schuss pro Minute)", 1, 0.25f, 10, 0.25f);
             Num(QoL, "AAGunShellMass", "Flak: Geschossgewicht in kg (0 = Spielwert)", 0, 0, 5000, 5);
@@ -15075,9 +15075,11 @@ namespace UboatToolkit.Modules
             __state = (___targetOverride != null && ___targetOverride != value && Util.IsPlayers(__instance)) ? ___currentAccuracy : -1f;
         }
 
-        private static void Postfix(ref float ___currentAccuracy, float __state)
+        private static void Postfix(Gun __instance, Entity value, ref float ___currentAccuracy, float __state)
         {
             if (__state >= 0f) ___currentAccuracy = SeaGunHooks.NewTarget(___currentAccuracy, __state);
+            // the game drops a lost or sunk target and leaves the gun on hold fire; owner of that: GunModes.Default
+            if (value == null) Util.Safe("Weapons.TargetGone", () => GunModes.Default(__instance, "Ziel verloren/versenkt"));
         }
     }
 }
@@ -18387,6 +18389,7 @@ namespace UboatToolkit.Modules
                     if (k.Mode != ArtilleryTargetingMode.Custom && k.G.TargetingMode == ArtilleryTargetingMode.Custom) { k.G.TargetingMode = k.Mode; n++; }
                     if (k.Target != null && k.Target.Health > 0f && k.G.TargetOverride == null) { k.G.TargetOverride = k.Target; t++; }
                 }
+                foreach (var g in Util.Find<Gun>()) if (GunModes.Default(g, "Kanonier " + (__originalMethod != null && __originalMethod.Name.StartsWith("Stop") ? "geht" : "kommt"))) n++;
                 if (n + t > 0) Util.Log("Geschütze: Feuermodus von " + n + " Geschütz(en) und gewähltes Ziel von " + t + " behalten (Spiel wollte 'Feuer einstellen', Moment: " + (__originalMethod != null && __originalMethod.Name.StartsWith("Stop") ? "Kanonier geht" : "Kanonier kommt") + ")");
             });
         }
@@ -18402,6 +18405,20 @@ namespace UboatToolkit.Modules
         // guns whose single kind (only ships / only aircraft) the player picked in the menu himself
         internal static readonly System.Collections.Generic.HashSet<int> Single = new System.Collections.Generic.HashSet<int>();
         internal static bool On(Gun g) => g != null && Settings.B("AAGunBothTargets") && Util.IsPlayers(g) && !Util.WarthogModOwns(Util.PlayerShip);
+        // 0.4.97 (DoMe 2026-11-28: "wenn das geschütz aktiv ist, default bitte auf schiffe&boote attackieren"; card
+        // answer: never hold fire by itself). Guns whose hold fire the player picked in the menu himself. Every other
+        // hold fire (gunner comes or goes, picked target lost or sunk) goes to the default: deck gun ships, flak
+        // aircraft; the Tick above widens that to both kinds when "AAGunBothTargets" is on. On the Warthog boat the
+        // Warthog mod owns the modes, so nothing is set there.
+        internal static readonly System.Collections.Generic.HashSet<int> Held = new System.Collections.Generic.HashSet<int>();
+        internal static bool Default(Gun g, string moment)
+        {
+            if (g == null || !Settings.B("KeepGunMode") || !Util.IsPlayers(g) || Util.WarthogModOwns(Util.PlayerShip)) return false;
+            if (g.TargetingMode != ArtilleryTargetingMode.Custom || g.TargetOverride != null || Held.Contains(g.GetInstanceID())) return false;
+            g.TargetingMode = g.IsAntiAircraftWeapon ? ArtilleryTargetingMode.Aircrafts : ArtilleryTargetingMode.Ships;
+            Util.Log("Geschütze: " + g.name + " stand auf 'Feuer einstellen' ohne dein Wort (" + moment + "), jetzt " + g.TargetingMode);
+            return true;
+        }
         internal static System.Collections.Generic.IEnumerable<Gun> Group(Gun g)
         {
             var grp = g.GetComponentInParent<TargetingDevicesGroup>();
@@ -18419,14 +18436,20 @@ namespace UboatToolkit.Modules
             try
             {
                 var g = targetingDevice as Gun;
-                if (!GunModes.On(g) || targetModes == null || onModeChosen == null) return;
-                if (System.Array.IndexOf(targetModes, "Ships") < 0 || System.Array.IndexOf(targetModes, "Aircrafts") < 0 || System.Array.IndexOf(targetModes, "Both") >= 0) return;
-                var list = new System.Collections.Generic.List<string>(targetModes); list.Add("Both");
-                targetModes = list.ToArray();
-                if (g.TargetingMode == GunModes.Both && g.TargetOverride == null) selectedMode = "Both";
+                if (g == null || !Util.IsPlayers(g) || targetModes == null || onModeChosen == null) return;
+                bool both = GunModes.On(g) && System.Array.IndexOf(targetModes, "Ships") >= 0 && System.Array.IndexOf(targetModes, "Aircrafts") >= 0 && System.Array.IndexOf(targetModes, "Both") < 0;
+                if (both)
+                {
+                    var list = new System.Collections.Generic.List<string>(targetModes); list.Add("Both");
+                    targetModes = list.ToArray();
+                    if (g.TargetingMode == GunModes.Both && g.TargetOverride == null) selectedMode = "Both";
+                }
                 var game = onModeChosen;
                 onModeChosen = mode =>
                 {
+                    // before the game's order, so the target setter already knows it is the player's own hold fire
+                    foreach (var x in GunModes.Group(g)) { if (mode == "Clear") GunModes.Held.Add(x.GetInstanceID()); else GunModes.Held.Remove(x.GetInstanceID()); }
+                    if (!both) { game(mode); return; }
                     if (mode == "Both")
                     {
                         game("Ships");                                  // the game's own order: group to ships, voice line
