@@ -18810,8 +18810,10 @@ namespace UboatToolkit.Modules
                 }
                 if (near.Count == 0) sb.Append("; das Boot kennt gerade kein angreifbares fremdes Schiff oder Flugzeug");
             }
-            if (guns == 0 || enemies == 0) return;
-            string line = sb.ToString();
+            if (guns == 0) return;
+            // 0.4.98 (DoMe 2026-11-28 09:36 "direkt hinter dem Konvoi, aber schießt nix mehr", no line for 6 minutes):
+            // no enemy among the boat's own observations is said once, too (map contacts held by the mod do not count).
+            string line = enemies == 0 ? "das Boot hat gerade keinen Feind in seinen eigenen Beobachtungen (Kontakte, die nur auf der Karte gehalten werden, zählen für die Geschütze nicht)" : sb.ToString();
             if (line == lastWhy) return;
             lastWhy = line;
             Shots.Clear();
