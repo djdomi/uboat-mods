@@ -5149,8 +5149,22 @@ namespace UboatToolkit.Modules
         public static SandboxPlayerWolfpack Wolfpack =>
             wolfpack ?? (wolfpack = Traverse.Create(typeof(UBOAT.Game.UI.Notifications.ShallowAreaNotification)).Field("wolfpack").GetValue<SandboxPlayerWolfpack>());
 
-        public static SavesManager Saves =>
-            saves ?? (saves = Traverse.Create(typeof(LeakBlockingBySailors)).Field("savesManager").GetValue<SavesManager>());
+        // 0.4.97 (rule AG-CODE-011): the ONE owner of the game's save manager. Before, 5 other places found it on their
+        // own (LoadSingleton, FindObjectOfType, a game patch argument). First the game's own singleton loader.
+        public static SavesManager Saves
+        {
+            get
+            {
+                if (saves != null) return saves;
+                try { saves = DWS.Common.InjectionFramework.ScriptableObjectSingleton.LoadSingleton<SavesManager>(); } catch { }
+                if (saves == null) try { saves = Traverse.Create(typeof(LeakBlockingBySailors)).Field("savesManager").GetValue<SavesManager>(); } catch { }
+                if (saves == null) saves = UnityEngine.Object.FindObjectOfType<SavesManager>();
+                return saves;
+            }
+        }
+
+        // the game is loading a savegame right now (game's own flag)
+        public static bool Loading { get { try { var sm = Saves; return sm != null && sm.IsLoading; } catch { return false; } } }
 
         public static BackgroundTasksManager Tasks =>
             tasks ?? (tasks = Traverse.Create(typeof(ExpandedSchedulesController)).Field("backgroundTasksManager").GetValue<BackgroundTasksManager>());
@@ -15432,7 +15446,7 @@ namespace UboatToolkit.Modules
         private const float ForcedRestRelease = 0.4f;
         private static float fOff = 1f, fCrew = 1f, nextPool;
         private static GameTime gameTime;
-        private static SavesManager saves;
+        private static bool savesHooked;   // subscribed to the game's "saving started" (save manager: Game.Saves)
         private static readonly HashSet<ICharacterRole> cardsChecked = new HashSet<ICharacterRole>();
         private static ICharacterRoleJob cardsTemplate;
         private static object cardsDb;
@@ -15449,6 +15463,7 @@ namespace UboatToolkit.Modules
             var crew = Util.Crew;
             if (ship == null || crew == null || crew.Characters == null) return;
             HookSaves();
+            var saves = Game.Saves;
             if (saves != null && (saves.IsSaving || saves.IsLoading)) return;
             Util.Safe("Karten", Cards);
             if (Time.realtimeSinceStartup >= nextPool) { nextPool = Time.realtimeSinceStartup + 4.7f; Pools(ship, crew.Characters); }
@@ -15616,10 +15631,9 @@ namespace UboatToolkit.Modules
         // Saves never contain our sleep behaviour; men asleep lie down again afterwards.
         private static void HookSaves()
         {
-            if (saves != null) return;
-            try { saves = DWS.Common.InjectionFramework.ScriptableObjectSingleton.LoadSingleton<SavesManager>(); } catch { }
-            if (saves == null) saves = UnityEngine.Object.FindObjectOfType<SavesManager>();
-            if (saves != null) saves.SavingStarted += OnSaving;
+            if (savesHooked) return;
+            var saves = Game.Saves;
+            if (saves != null) { saves.SavingStarted += OnSaving; savesHooked = true; }
         }
 
         private static void OnSaving()
@@ -25548,13 +25562,12 @@ namespace UboatToolkit.Modules
     {
         public static PlayerShipInteriorLighting Lighting;
         public static LightSwitch Switch;
-        private static SavesManager saves;
         private static readonly MethodInfo OnPresetChanged = AccessTools.Method(typeof(LightSwitch), "OnLightPresetChanged");
         private static float nextTick, nextDamage, nextReconcile, saveHoldUntil = -1f;
         private static string stamp;
         private static bool? wasOn;
         public static bool Damaged;
-        public static bool Saving => (saves != null && saves.IsSaving) || Time.unscaledTime < saveHoldUntil;
+        public static bool Saving { get { var saves = Game.Saves; return (saves != null && saves.IsSaving) || Time.unscaledTime < saveHoldUntil; } }
 
         public static void Remember(PlayerShipInteriorLighting l) { if (l != null) Lighting = l; }
 
@@ -25566,9 +25579,8 @@ namespace UboatToolkit.Modules
 
 
         // Called from the light switch every frame (cheap: work is throttled).
-        public static void Frame(PlayerShip ship, SavesManager sm)
+        public static void Frame(PlayerShip ship)
         {
-            if (sm != null) saves = sm;
             float now = Time.unscaledTime;
             if (now < nextTick) return;
             nextTick = now + 1f;
@@ -25754,7 +25766,7 @@ namespace UboatToolkit.Modules
     {
         private static void Postfix(LightSwitch __instance, Resource ___oxygen, Modifier ___oxygenUseModifier, Parameter ___silentRunOxygenUsageScale,
                                     Modifier[] ___sightRangeModifiers, Parameter ___redLightObservationModifier,
-                                    PlayerShipInteriorLighting ___lighting, Weather ___weather, SavesManager ___savesManager)
+                                    PlayerShipInteriorLighting ___lighting, Weather ___weather)
         {
             LightLive.Remember(___lighting);
             LightLive.Reconcile();
@@ -25774,7 +25786,7 @@ namespace UboatToolkit.Modules
                     if (pos == LightController.Preset.Alarm && vis > 0f) f = 1f + (1f / vis - 1f) * ___redLightObservationModifier.Value;
                     foreach (var m in ___sightRangeModifiers) if (m != null) m.Value = f;
                 }
-                LightLive.Frame(ship, ___savesManager);
+                LightLive.Frame(ship);
             }
             catch (Exception e) { Util.Log("Licht.Switch: " + e.Message); }
         }
@@ -28967,10 +28979,6 @@ namespace UboatToolkit.Modules
             Util.Log(sb.ToString());
         }
 
-        internal static bool Loading()
-        {
-            try { var sm = ScriptableObjectSingleton.LoadSingleton<SavesManager>(); return sm != null && sm.IsLoading; } catch { return false; }
-        }
     }
     [HarmonyPatch(typeof(PlayerCrew), "AddCharacter", new[] { typeof(PlayableCharacterData) })]
     internal static class Extras_OfficerNewPatch
@@ -28978,7 +28986,7 @@ namespace UboatToolkit.Modules
         private static void Prefix(PlayerCrew __instance, PlayableCharacterData characterData, out bool __state)
         {
             __state = false;
-            try { __state = Settings.B("OfficerWatches") && !OfficerWatch.Loading() && !OfficerWatch.AlreadyAboard(__instance, characterData); } catch { }
+            try { __state = Settings.B("OfficerWatches") && !Game.Loading && !OfficerWatch.AlreadyAboard(__instance, characterData); } catch { }
         }
         private static void Postfix(PlayerCrew __instance, PlayableCharacter __result, bool __state)
         {
@@ -28990,7 +28998,7 @@ namespace UboatToolkit.Modules
     {
         private static void Postfix(PlayerCrew __instance, PlayableCharacterData characterData)
         {
-            if (!Settings.B("OfficerWatches") || characterData == null || OfficerWatch.Loading()) return;
+            if (!Settings.B("OfficerWatches") || characterData == null || Game.Loading) return;
             Util.Safe("Extras.Watch", () =>
             {
                 for (int i = 0; i < __instance.Count; i++)
@@ -35629,13 +35637,9 @@ namespace UboatToolkit.Modules
             Settle = Settings.B("CrewAiWaitLoad");
             if (!Settle || Time.unscaledTime < nextLoadCheck) return;
             nextLoadCheck = Time.unscaledTime + 0.25f;
-            if (SaveLoading()) LoadingUntil = Time.unscaledTime + 3f;
+            if (Game.Loading) LoadingUntil = Time.unscaledTime + 3f;
         }
 
-        private static bool SaveLoading()
-        {
-            try { var sm = DWS.Common.InjectionFramework.ScriptableObjectSingleton.LoadSingleton<UBOAT.Game.Core.Serialization.SavesManager>(); return sm != null && sm.IsLoading; } catch { return false; }
-        }
 
         public override void Tick()
         {
@@ -36100,7 +36104,7 @@ namespace UboatToolkit.Patches
         public static int Skipped; private static float nextLog;
         private static bool Prefix()
         {
-            if (!Settings.B("SaveNoForcedGc") || UboatToolkit.Modules.SaveTools_LoadSpeedPatch.IsLoading || UboatToolkit.Modules.OfficerWatch.Loading()) return true;
+            if (!Settings.B("SaveNoForcedGc") || UboatToolkit.Modules.SaveTools_LoadSpeedPatch.IsLoading || UboatToolkit.Modules.Game.Loading) return true;
             Skipped++;
             if (Time.unscaledTime >= nextLog)
             {
@@ -39305,19 +39309,7 @@ namespace UboatToolkit.Modules
     public class QuitGuard : ModuleBase
     {
         private static bool hooked, quitPending;
-        private static UBOAT.Game.Core.Serialization.SavesManager saves;
-        private static UBOAT.Game.Core.Serialization.SavesManager Saves
-        {
-            get
-            {
-                if (saves == null)
-                {
-                    try { saves = DWS.Common.InjectionFramework.ScriptableObjectSingleton.LoadSingleton<UBOAT.Game.Core.Serialization.SavesManager>(); } catch { }
-                    if (saves == null) saves = UnityEngine.Object.FindObjectOfType<UBOAT.Game.Core.Serialization.SavesManager>();
-                }
-                return saves;
-            }
-        }
+        private static UBOAT.Game.Core.Serialization.SavesManager Saves => UboatToolkit.Modules.Game.Saves;   // 0.4.97: the one owner
         private static bool WantsToQuit()
         {
             try
