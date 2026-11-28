@@ -1395,7 +1395,7 @@ namespace UboatToolkit
             m["  Lange Lade-Bilder: mindestens 0,5 s laden pro Bild (Ladebild ruckelt, Laden deutlich kürzer)"] = "  Long loading frames: at least 0.5 s of loading per frame (loading screen stutters, loading much shorter)";
             m["  Steuerstand wechselt nicht ständig den Platz (Zentrale/Turm), wenn das Angriffssehrohr besetzt wird"] = "  Helm does not keep changing place (control room/tower) when the attack periscope gets manned";
             m["    frühestens nach ... Sekunden wieder wechseln"] = "    change again after ... seconds at the earliest";
-            m["  Findet ein Mann keinen Weg zu seinem Posten, wird er hingesetzt (statt aufzugeben)"] = "  If a man finds no way to his post he is set there (instead of giving up)";
+            m["  Findet ein Mann keinen Weg zu seinem Posten, wird erst ein Mann neu geschickt; klappt es wieder nicht, wird er hingesetzt"] = "  If a man finds no way to his post, a man is sent again first; if that fails too he is set there";
             m["Obergrenze Hydrophon, Sonar, Radar in km (mehr geht nie)"] = "Upper limit hydrophone, sonar, radar in km (never more)";
             m["Obergrenze Sichtweite (Ausguck, Sehrohr) in km (mehr geht nie)"] = "Upper limit sight range (lookout, periscope) in km (never more)";
             m["Ruder mittschiffs"] = "Rudder amidships";
@@ -2859,7 +2859,7 @@ namespace UboatToolkit
             Num(QoL, "AutoVirtualMin", "  kleinster Simulations-Abstand bei sehr wenig FPS (1 = Spiel, 0.5 = halb)", 0.5f, 0.2f, 1f, 0.1f);
             Bool(QoL, "ExplosionLimit", "Explosions-Effekte begrenzen: kleiner + höchstens x pro Sekunde (Schaden bleibt gleich)", true);
             Num(QoL, "CrewAiSleepEvery", "Schlafende, nicht sichtbare Matrosen denken nur jedes x-te Bild (1 = Spiel, jedes Bild)", 3f, 1f, 10f, 1f);
-            Bool(QoL, "CrewWarpNoPath", "  Findet ein Mann keinen Weg zu seinem Posten, wird er hingesetzt (statt aufzugeben)", true);
+            Bool(QoL, "CrewWarpNoPath", "  Findet ein Mann keinen Weg zu seinem Posten, wird erst ein Mann neu geschickt; klappt es wieder nicht, wird er hingesetzt", true);
             Bool(QoL, "CrewAiWaitLoad", "  Crew-KI wartet, bis das Boot fertig geladen ist (gegen Fehler beim Laden)", true);
             Num(QoL, "PhysicsHz", "Physik-Takt pro Sekunde (0 = Spielwert 60; 50 spart ein Sechstel Physik-Rechenzeit)", 50f, 0f, 75f, 5f);
             Bool(QoL, "WolfpackOncePerFrame", "Schiffsgruppen um das Boot nur einmal pro Bild suchen (Spiel: in jedem Physik-Schritt, also 2-3 mal pro Bild)", true);
@@ -9691,40 +9691,8 @@ namespace UboatToolkit.Modules.CrewAi
     using global::UBOAT.Game.Scene.Characters.Navigation;
     using global::UBOAT.Game.Scene.Items;
 
-    [HarmonyPatch(typeof(GoToBehaviour), "Cancel")]
-    internal static class Patch_BedChoice_PathFailureFeedback
-    {
-        static readonly FieldInfo NavigatorField = AccessTools.Field(typeof(GoToBehaviour), "navigator");
-        static readonly FieldInfo TargetField = AccessTools.Field(typeof(GoToBehaviour), "loggingTarget");
-        static readonly FieldInfo PathValidField = AccessTools.Field(typeof(GoToBehaviour), "wasPathValid");
-
-        static void Prefix(GoToBehaviour __instance)
-        {
-            if (!BedChoiceToggles.PreferNearestBed) return;
-            try
-            {
-                if (__instance == null || NavigatorField == null || TargetField == null) return;
-
-                if (PathValidField != null && (bool)PathValidField.GetValue(__instance)) return;
-
-                var tr = TargetField.GetValue(__instance) as Transform;
-                if (tr == null) return;
-                var bed = tr.GetComponentInParent<Bed>();
-                if (bed == null) return;
-
-                var nav = NavigatorField.GetValue(__instance) as NavMeshNavigator;
-                if (nav == null) return;
-                var c = nav.Character as PlayableCharacter;
-                if (c == null) return;
-
-                NearestBed.NoteBedPathFailed(c, bed);
-            }
-            catch (Exception e)
-            {
-                DiagLog.WriteError("BedChoice.PathFailureFeedback", e);
-            }
-        }
-    }
+    // 0.4.97 (rule AG-CODE-011): "bed cannot be reached" is told to NearestBed by the one owner of a failed walk,
+    // UboatToolkit.Modules.CrewWarp_Patch (was a third patch of GoToBehaviour.Cancel here).
 }
 
 // ====================================================================================================
@@ -11378,9 +11346,7 @@ namespace UboatToolkit.Modules.CrewAi
                 DiagLog.Write("[Settings] " + CrewAISettings.Summary());
                 DiagLog.Write("[Config] goToThrottle=" + OptToggles.ThrottleGoToRetries +
                               " (every " + OptToggles.MinRetryFrames + " frames)" +
-                              " | slotBlacklist=" + OptToggles.BlacklistUnreachableSlots +
-                              " (needs " + OptToggles.MinDistinctFailures + " distinct failures, " +
-                              OptToggles.BlacklistSeconds + "s real)" +
+                              " | failedWalk=second try at a place within 300s is set there (CrewWarp_Patch)" +
                               " | periscopePolicy=" + PeriscopeToggles.Policy +
                               " | worldSimLogging=" + DiagToggles.LogWorldSimEntities +
                               " | behaviourCooldown=" + CooldownToggles.Enabled +
@@ -34964,12 +34930,6 @@ namespace UboatToolkit.Modules.CrewAi
 
         public static readonly bool EarlyOutStopAction = false;
 
-        public static readonly bool BlacklistUnreachableSlots = false;
-
-        public const float BlacklistSeconds = 30f;
-
-        public const int MinDistinctFailures = 2;
-
         public static readonly bool InstrumentCancel = true;
 
         public static readonly bool LogCounters = true;
@@ -34987,8 +34947,6 @@ namespace UboatToolkit.Modules.CrewAi
     {
         public static long GoToTotal, GoToThrottled, GoToNeeded;
         public static long StopActionTotal, StopActionSkipped;
-        public static long SlotsBlacklisted, SlotChecksBlocked, BlacklistExpired;
-        public static long SlotPerCharacterBlocks;
         public static long CancelsSeen, Fix3Errors;
         public static long BehaviourStarts, BehaviourSameFrameStops;
         public static long CooldownFailuresSeen, CooldownsStarted, CooldownBehavioursCancelled;
@@ -35030,9 +34988,7 @@ namespace UboatToolkit.Modules.CrewAi
                     "[Counters] GoTo " + GoToThrottled + "/" + GoToTotal + " throttled (" + Pct(GoToThrottled, GoToTotal) + "), " + GoToNeeded + " repeats let through because no usable path | " +
                     "StopCurrentAction " + StopActionSkipped + "/" + StopActionTotal + " skipped (" + Pct(StopActionSkipped, StopActionTotal) + ") | " +
                     "cancels=" + CancelsSeen + " | " +
-                    "slots blacklisted=" + SlotsBlacklisted + " globalBlocks=" + SlotChecksBlocked +
-                    " perCharBlocks=" + SlotPerCharacterBlocks + " expired=" + BlacklistExpired +
-                    " fix3errors=" + Fix3Errors + " | " +
+                    "probeErrors=" + Fix3Errors + " | " +
                     "behaviourStarts=" + BehaviourStarts + " sameFrameStops=" + BehaviourSameFrameStops +
                     " (" + Pct(BehaviourSameFrameStops, BehaviourStarts) + ") | " +
                     "cooldowns started=" + CooldownsStarted + " cancelled=" + CooldownBehavioursCancelled +
@@ -35244,111 +35200,9 @@ namespace UboatToolkit.Modules.CrewAi
         }
     }
 
-    internal static class SlotBlacklist
-    {
-        private class Entry
-        {
-            public float FirstSeen;                 // unscaled
-            public float LastSeen;                  // unscaled
-            public readonly HashSet<string> Failers = new HashSet<string>();
-            public bool Global;
-        }
-
-        private static readonly Dictionary<int, Entry> _blocked = new Dictionary<int, Entry>();
-        private static readonly object _lock = new object();
-
-        public static void NoteFailure(InteractableSlot slot, string who, string reason)
-        {
-            if (slot == null) return;
-            try
-            {
-                int id = slot.GetInstanceID();
-                float now = Time.unscaledTime;
-                bool becameGlobal = false;
-                int distinct;
-
-                lock (_lock)
-                {
-                    Entry e;
-                    if (!_blocked.TryGetValue(id, out e))
-                    {
-                        e = new Entry { FirstSeen = now };
-                        _blocked[id] = e;
-                    }
-                    e.LastSeen = now;
-                    e.Failers.Add(who ?? "unknown");
-                    distinct = e.Failers.Count;
-                    if (!e.Global && distinct >= OptToggles.MinDistinctFailures)
-                    {
-                        e.Global = true;
-                        becameGlobal = true;
-                    }
-                }
-
-                OptCounters.SlotsBlacklisted++;
-                if (becameGlobal)
-                {
-                    DiagLog.Write("[Fix3] GLOBAL block on slot '" + SafeName(slot) + "' for " +
-                                  OptToggles.BlacklistSeconds + "s - " + distinct +
-                                  " distinct characters failed to reach it (latest=" + who + ", " + reason + ")");
-                }
-                else
-                {
-                    DiagLog.Write("[Fix3] per-character block on slot '" + SafeName(slot) + "' for " +
-                                  who + " (" + distinct + "/" + OptToggles.MinDistinctFailures +
-                                  " distinct failures so far, " + reason + ")");
-                }
-            }
-            catch (Exception e) { OptCounters.Fix3Errors++; DiagLog.WriteError("Opt.Blacklist.Note", e); }
-        }
-
-        public static bool IsBlocked(InteractableSlot slot, string who)
-        {
-            if (slot == null) return false;
-            try
-            {
-                int id = slot.GetInstanceID();
-                float now = Time.unscaledTime;
-                lock (_lock)
-                {
-                    Entry e;
-                    if (!_blocked.TryGetValue(id, out e)) return false;
-                    if (now - e.LastSeen >= OptToggles.BlacklistSeconds)
-                    {
-                        _blocked.Remove(id);
-                        OptCounters.BlacklistExpired++;
-                        DiagLog.Write("[Fix3] expired slot '" + SafeName(slot) + "' - available again");
-                        return false;
-                    }
-                    if (e.Global)
-                    {
-                        OptCounters.SlotChecksBlocked++;
-                        return true;
-                    }
-                    if (who != null && e.Failers.Contains(who))
-                    {
-                        OptCounters.SlotPerCharacterBlocks++;
-                        return true;
-                    }
-                    return false;
-                }
-            }
-            catch (Exception e)
-            {
-                OptCounters.Fix3Errors++;
-                DiagLog.WriteError("Opt.Blacklist.IsBlocked", e);
-                return false; // fail open - never block because of our own error
-            }
-        }
-
-        public static string SafeName(UnityEngine.Object o)
-        {
-            try { return o != null ? o.name : "null"; } catch { return "?"; }
-        }
-    }
-
-    [HarmonyPatch(typeof(UBOAT.Game.Core.AI.Behaviours.GoToBehaviour), "Cancel")]
-    internal static class Patch_Opt_GoToBehaviourCancel
+    // 0.4.97 (rule AG-CODE-011): no own patch any more. The one owner of a failed walk (CrewWarp_Patch) calls Write;
+    // the slot blocklist (never switched on, opposite of DoMe's choice) is gone.
+    internal static class CancelProbe
     {
         static readonly System.Reflection.FieldInfo AttemptsField =
             AccessTools.Field(typeof(UBOAT.Game.Core.AI.Behaviours.GoToBehaviour), "setPathAttempts");
@@ -35363,9 +35217,8 @@ namespace UboatToolkit.Modules.CrewAi
 
         static float _lastProbeLog;
 
-        static void Prefix(UBOAT.Game.Core.AI.Behaviours.GoToBehaviour __instance)
+        internal static void Write(UBOAT.Game.Core.AI.Behaviours.GoToBehaviour __instance)
         {
-            if (!OptToggles.BlacklistUnreachableSlots && !OptToggles.InstrumentCancel) return;
             try
             {
                 if (__instance == null) return;
@@ -35395,21 +35248,7 @@ namespace UboatToolkit.Modules.CrewAi
 
                 bool confirmedShape = pathSet && !wasValid && unreachableStr == "CancelBehaviour";
 
-                if (confirmedShape)
-                {
-                    string failedTarget = "?";
-                    if (tr != null)
-                        failedTarget = (tr.parent != null ? tr.parent.name : "?") + "/" + tr.name;
-                    BehaviourCooldown.NoteUnreachable(who, failedTarget);
-                }
-
-                if (OptToggles.BlacklistUnreachableSlots && confirmedShape && slot != null)
-                {
-                    SlotBlacklist.NoteFailure(slot, who, "attempts=" + attempts + ", action=" + unreachableStr);
-                    return;
-                }
-
-                if (!OptToggles.InstrumentCancel || !DiagToggles.Verbose) return;   // v1.0.0: the line is verbose-only; NoteUnreachable above always runs
+                if (!OptToggles.InstrumentCancel || !DiagToggles.Verbose) return;   // verbose-only line
                 float now = Time.unscaledTime;
                 if (now - _lastProbeLog < 1.0f) return;
                 _lastProbeLog = now;
@@ -35454,25 +35293,6 @@ namespace UboatToolkit.Modules.CrewAi
         }
     }
 
-    [HarmonyPatch(typeof(InteractableSlot), "get_IsBlockedForAI")]
-    internal static class Patch_Opt_IsBlockedForAI
-    {
-        static bool Prepare() { return OptToggles.BlacklistUnreachableSlots; }   // v1.0.0: hot getter; not installed while off
-        static void Postfix(InteractableSlot __instance, ref bool __result)
-        {
-            if (!OptToggles.BlacklistUnreachableSlots) return;
-            if (__result) return; // already blocked by the game - leave it alone
-            try
-            {
-                if (SlotBlacklist.IsBlocked(__instance, null)) __result = true;
-            }
-            catch (Exception e)
-            {
-                OptCounters.Fix3Errors++;
-                DiagLog.WriteError("Opt.IsBlockedForAI", e);
-            }
-        }
-    }
 }
 
 // ====================================================================================================
@@ -35635,7 +35455,7 @@ namespace UboatToolkit.Modules
                 Util.Log("Crew-KI: " + (Seconds * 1000.0).ToString("0") + " ms pro Minute in " + Calls + " Aufrufen, " + Skipped + " übersprungen (schlafend, nicht sichtbar)");
             {
                 long t = CrewAi.OptCounters.GoToThrottled, n = CrewAi.OptCounters.GoToNeeded;
-                if (nextLog > 0f) Util.Log("Crew-Wege: " + PathInvalid + " mal \"Weg ungültig\" in der Minute; Weg-Wiederholungen: " + (t - lastThrottled) + " überflüssige geschluckt, " + (n - lastNeeded) + " nötige durchgelassen; " + CrewWarp_Patch.Warped + " Mann an den Platz gesetzt"); CrewWarp_Patch.Warped = 0;
+                if (nextLog > 0f) Util.Log("Crew-Wege: " + PathInvalid + " mal \"Weg ungültig\" in der Minute; Weg-Wiederholungen: " + (t - lastThrottled) + " überflüssige geschluckt, " + (n - lastNeeded) + " nötige durchgelassen; " + CrewWarp_Patch.Warped + " Mann an den Platz gesetzt, " + CrewWarp_Patch.FirstFailures + " mal erster Fehlschlag (Aufgabe neu vergeben)"); CrewWarp_Patch.Warped = 0; CrewWarp_Patch.FirstFailures = 0;
                 lastThrottled = t; lastNeeded = n; PathInvalid = 0;
             }
             if (Held > 0) { Util.Log("Crew-KI: " + Held + " Aufrufe angehalten, weil das Boot noch lädt"); Held = 0; }
@@ -35718,8 +35538,12 @@ namespace UboatToolkit.Modules
 
     // 0.4.18 (DoMe: "können wir ihn auch teleportieren?"). When the game gives a walking target up as unreachable it
     // cancels the walk and the man's job with it. The game has a second mode for exactly this case (used in stories):
-    // set the man onto the target. For player crew with a job or an order and a real place as target (a slot at a
-    // station, a bunk ...) that mode is used now, so the post gets manned instead of staying empty.
+    // set the man onto the target.
+    // 0.4.97 (rule AG-CODE-011, DoMe's card 2026-11-28 "Erst anderer, sonst hinsetzen"): this is the ONE owner of
+    // "a man's walk failed" (was three patches of GoToBehaviour.Cancel: this one, a slot blocklist with cooldown, and
+    // the bed feedback). First failure at a place: nobody is set there; the man gives the job up, the crew's own job
+    // choice sends a man again (the game picks who), and the stuck-cooldown and bed choice hear of it. Second failure
+    // at the same place within 5 minutes (any man): he is set onto it, so the post does not stay empty.
     [HarmonyPatch(typeof(UBOAT.Game.Core.AI.Behaviours.GoToBehaviour), "Cancel")]
     internal static class CrewWarp_Patch
     {
@@ -35727,8 +35551,14 @@ namespace UboatToolkit.Modules
             AccessTools.FieldRefAccess<UBOAT.Game.Core.AI.Behaviours.GoToBehaviour, UBOAT.Game.Core.AI.Behaviours.GoToBehaviour.TargetUnreachable>("targetUnreachableAction");
         private static readonly AccessTools.FieldRef<UBOAT.Game.Core.AI.Behaviours.GoToBehaviour, Transform> place =
             AccessTools.FieldRefAccess<UBOAT.Game.Core.AI.Behaviours.GoToBehaviour, Transform>("loggingTarget");
+        private static readonly AccessTools.FieldRef<UBOAT.Game.Core.AI.Behaviours.GoToBehaviour, bool> pathValid =
+            AccessTools.FieldRefAccess<UBOAT.Game.Core.AI.Behaviours.GoToBehaviour, bool>("wasPathValid");
+        private static readonly AccessTools.FieldRef<UBOAT.Game.Core.AI.Behaviours.GoToBehaviour, bool> pathSet =
+            AccessTools.FieldRefAccess<UBOAT.Game.Core.AI.Behaviours.GoToBehaviour, bool>("pathSet");
         private static readonly System.Reflection.FieldInfo navField = AccessTools.Field(typeof(UBOAT.Game.Core.AI.Behaviours.GoToBehaviour), "navigator");
-        internal static int Warped;
+        private const float SecondTryWindow = 300f;                       // unscaled seconds
+        private static readonly Dictionary<int, float> failedAt = new Dictionary<int, float>();
+        internal static int Warped, FirstFailures;
         private static int lines;
 
         [HarmonyPriority(Priority.Last)]
@@ -35736,18 +35566,44 @@ namespace UboatToolkit.Modules
         {
             try
             {
-                if (!Settings.B("CrewWarpNoPath") || __instance == null) return;
-                if (mode(__instance) != UBOAT.Game.Core.AI.Behaviours.GoToBehaviour.TargetUnreachable.CancelBehaviour) return;
+                if (__instance == null) return;
+                bool crewAi = UboatToolkit.Modules.CrewAi.CrewAIInstall.Installed;
+                if (crewAi) UboatToolkit.Modules.CrewAi.CancelProbe.Write(__instance);
+                if (pathValid(__instance)) return;                        // not a failed walk
+                bool cancel = mode(__instance) == UBOAT.Game.Core.AI.Behaviours.GoToBehaviour.TargetUnreachable.CancelBehaviour;
                 var t = place(__instance);
-                if (t == null) return;                                   // no real place (free walking): leave it to the game
                 var nav = navField != null ? navField.GetValue(__instance) as UBOAT.Game.Scene.Characters.Navigation.NavMeshNavigator : null;
                 var pc = nav != null ? nav.Character as PlayableCharacter : null;
-                if (pc == null || pc.Action == null) return;             // only our crew, only with a job or an order
-                mode(__instance) = UBOAT.Game.Core.AI.Behaviours.GoToBehaviour.TargetUnreachable.Warp;
-                Warped++;
-                if (lines < 80) { lines++; Util.Log("Crew-Wege: " + pc.Name + " findet keinen Weg zu \"" + t.name + "\"" + (t.parent != null ? " (" + t.parent.name + ")" : "") + " und wird hingesetzt (Aufgabe " + pc.Action.GetType().Name + ")"); }
+                // only our crew with a job or an order and a real place (a slot at a station, a bunk ...)
+                if (cancel && Settings.B("CrewWarpNoPath") && t != null && pc != null && pc.Action != null)
+                {
+                    int id = t.GetInstanceID();
+                    float now = Time.unscaledTime;
+                    if (failedAt.TryGetValue(id, out var first) && now - first <= SecondTryWindow)
+                    {
+                        failedAt.Remove(id);
+                        mode(__instance) = UBOAT.Game.Core.AI.Behaviours.GoToBehaviour.TargetUnreachable.Warp;
+                        Warped++;
+                        if (lines < 80) { lines++; Util.Log("Crew-Wege: " + pc.Name + " findet keinen Weg zu \"" + t.name + "\"" + (t.parent != null ? " (" + t.parent.name + ")" : "") + ", schon der zweite Versuch dort, wird hingesetzt (Aufgabe " + pc.Action.GetType().Name + ")"); }
+                        return;                                           // he gets there: no failure for cooldown or bed choice
+                    }
+                    if (failedAt.Count > 500) failedAt.Clear();
+                    failedAt[id] = now;
+                    FirstFailures++;
+                    if (lines < 80) { lines++; Util.Log("Crew-Wege: " + pc.Name + " findet keinen Weg zu \"" + t.name + "\"" + (t.parent != null ? " (" + t.parent.name + ")" : "") + ", gibt die Aufgabe ab, ein Mann wird neu geschickt (beim zweiten Fehlschlag wird hingesetzt)"); }
+                }
+                if (!crewAi) return;
+                string who = null;
+                try { who = __instance.AI != null ? __instance.AI.name : null; } catch { }
+                if (cancel && pathSet(__instance))
+                    UboatToolkit.Modules.CrewAi.BehaviourCooldown.NoteUnreachable(who, t != null ? (t.parent != null ? t.parent.name : "?") + "/" + t.name : "?");
+                if (pc != null && t != null && UboatToolkit.Modules.CrewAi.BedChoiceToggles.PreferNearestBed)
+                {
+                    var bed = t.GetComponentInParent<UBOAT.Game.Scene.Items.Bed>();
+                    if (bed != null) UboatToolkit.Modules.CrewAi.NearestBed.NoteBedPathFailed(pc, bed);
+                }
             }
-            catch (System.Exception e) { if (lines < 80) { lines++; Util.Log("Crew-Wege: Hinsetzen Fehler " + e.GetType().Name); } }
+            catch (System.Exception e) { if (lines < 80) { lines++; Util.Log("Crew-Wege: Weg-Fehlschlag Fehler " + e.GetType().Name); } }
         }
     }
 }
